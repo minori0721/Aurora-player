@@ -7,6 +7,7 @@ export class PlaybackPlan {
     reset(base) {
         this.baseStructureRevision = (this.baseStructureRevision || 0) + 1;
         this.base = base;
+        this.shuffle = null;
         this.items = base.slice();
         this.index = -1;
         this.baseIndex = -1;
@@ -79,7 +80,11 @@ export class PlaybackPlan {
             else this.forward = [];
         }
         this.pending = this.pending.filter(track => track !== target);
-        if (index < this.base.length) this.baseIndex = index;
+        if (index < this.base.length) {
+            this.baseIndex = index;
+            if (this.shuffle?.pool.at(-1) === target) this.shuffle.pool.pop();
+            else this.shuffle?.skipped.add(target);
+        }
         this.rebuild(target);
         return this.index;
     }
@@ -99,16 +104,39 @@ export class PlaybackPlan {
         return this.select(this.items.length - 1);
     }
 
+    resetShuffle() {
+        this.shuffle = null;
+    }
+
+    shuffledIndex(random) {
+        // Only selection consumes an entry, so prefetch and playback see the same draw.
+        if (this.shuffle) {
+            const { pool, skipped } = this.shuffle;
+            while (pool.length && skipped.delete(pool.at(-1))) pool.pop();
+        }
+        if (!this.shuffle?.pool.length) {
+            const pool = this.base.slice();
+            if (!this.shuffle && this.baseIndex >= 0) pool.splice(this.baseIndex, 1);
+            for (let i = pool.length - 1; i > 0; i--) {
+                const j = Math.floor(random() * (i + 1));
+                [pool[i], pool[j]] = [pool[j], pool[i]];
+            }
+            const last = pool.length - 1;
+            if (pool[last] === this.base[this.baseIndex]) {
+                const j = Math.floor(random() * last);
+                [pool[last], pool[j]] = [pool[j], pool[last]];
+            }
+            this.shuffle = { pool, skipped: new Set() };
+        }
+        return this.indexOf(this.shuffle.pool.at(-1));
+    }
+
     nextIndex(mode = 0, lockedIndex = null, random = Math.random) {
         const next = this.forward.at(-1) || this.pending[0];
         if (next) return this.indexOf(next);
         if (!this.base.length) return null;
         if (mode === 1 && this.base.length > 1) {
-            if (Number.isInteger(lockedIndex) && lockedIndex >= 0 && lockedIndex < this.base.length
-                && lockedIndex !== this.baseIndex) return lockedIndex;
-            let index = Math.floor(random() * this.base.length);
-            if (index === this.baseIndex) index = (index + 1) % this.base.length;
-            return index;
+            return this.shuffledIndex(random);
         }
         return (this.baseIndex + 1) % this.base.length;
     }
@@ -133,16 +161,40 @@ export class PlaybackPlan {
         this.baseStructureRevision++;
         const selected = this.current;
         const manual = this.isTemporary;
+        const oldIndexes = this.indexes;
         this.baseIndex = Math.max(-1, Math.min(baseIndex, this.base.length - 1));
         this.rebuild(manual || this.base.includes(selected) ? selected : this.base[this.baseIndex], true);
+        if (!manual && this.current) this.baseIndex = this.index;
+        if (this.shuffle) {
+            const { pool, skipped } = this.shuffle;
+            const kept = pool.filter(track => !skipped.has(track) && this.indexes.has(track));
+            this.shuffle = { pool: kept, skipped: new Set() };
+            for (const track of this.base) if (!oldIndexes.has(track)) this.addToShuffle(track);
+            if (this.current) this.shuffle.skipped.add(this.current);
+        }
         this.history = this.history.filter(track => this.indexOf(track) >= 0);
         this.forward = this.forward.filter(track => this.indexOf(track) >= 0);
+    }
+
+    addToShuffle(track) {
+        const { pool } = this.shuffle;
+        const i = Math.floor(Math.random() * (pool.length + 1));
+        if (i < pool.length) pool.push(pool[i]);
+        pool[i] = track;
     }
 
     appendBaseTracks(tracks) {
         if (!tracks.length) return;
         for (const track of tracks) this.base.push(track);
-        this.reconcile();
+        // Only an existing temporary suffix needs reindexing on append.
+        if (this.manual.length) return this.reconcile();
+        for (const track of tracks) {
+            this.indexTrack(track, this.items.length);
+            this.items.push(track);
+            if (this.shuffle) this.addToShuffle(track);
+        }
+        this.revision++;
+        this.baseStructureRevision++;
     }
 
     replaceBaseTracks(tracks, index = this.baseIndex) {

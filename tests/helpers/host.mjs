@@ -131,7 +131,18 @@ export function createHost(html = '') {
     doc.documentElement = new FakeElement('html');
     doc.hidden = false;
     doc.getElementById = id => elements.get(id) || null;
-    doc.createElement = tag => { const element = new FakeElement(); element.tagName = tag.toUpperCase(); return element; };
+    doc.createElement = tag => {
+        const element = new FakeElement();
+        element.tagName = tag.toUpperCase();
+        if (tag === 'audio') {
+            element.duration = 120;
+            element.load = () => {};
+            Object.defineProperty(element, 'src', { configurable: true, set() {
+                queueMicrotask(() => element.onloadedmetadata?.());
+            } });
+        }
+        return element;
+    };
     doc.createDocumentFragment = () => Object.assign(new FakeElement(), { fragment: true });
     doc.querySelector = () => null;
     doc.querySelectorAll = () => [];
@@ -144,7 +155,9 @@ export function createHost(html = '') {
         history: { state: null, replaceState(value) { this.state = value; }, pushState(value) { this.state = value; }, back() {}, forward() {} },
         innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1,
         AudioContext: FakeAudioContext, HTMLElement: FakeElement, Element: FakeElement,
-        Image: FakeElement, Blob, URL, URLSearchParams, AbortController, DOMException, TextDecoder, Event,
+        Image: FakeElement, Blob, URL: class extends URL {
+            static createObjectURL(blob) { return blob instanceof Blob ? URL.createObjectURL(blob) : 'blob:synthetic'; }
+        }, URLSearchParams, AbortController, DOMException, TextDecoder, Event,
         Uint8Array, Uint32Array, Float32Array, ArrayBuffer, DataView, Response, ReadableStream,
         performance, console: { log: (...args) => logs.push(args), warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },
         matchMedia: () => ({ matches: false, addEventListener() {} }),

@@ -95,6 +95,14 @@ test('an interrupted audition pauses without advancing the queue or restarting t
     assert.equal(player.getActiveCustomLoop().start, 2);
 });
 
+test('direct complete playback checks decoded memory before entering the browser decoder', async () => {
+    const { player, audio } = fixture();
+    const load = player.getPlaybackLoad(player.beginPlaybackAction());
+    await assert.rejects(player.decodePlaybackLoad(load, new ArrayBuffer(16), 1800), { code: 'AUDIO_BUDGET' });
+    await assert.rejects(player.decodePlaybackLoad(load, new ArrayBuffer(16), 300, { flacInfo: { channels: 8 } }), { code: 'AUDIO_BUDGET' });
+    assert.equal(audio.decodeCalls.length, 0);
+});
+
 test('pause during loading retains download and compressed data until resume', async () => {
     const { player, audio } = fixture();
     const token = player.beginPlaybackAction(), load = player.getPlaybackLoad(token);
@@ -102,7 +110,7 @@ test('pause during loading retains download and compressed data until resume', a
     player.currentAbortController = controller;
     player.requestPlaybackPause();
     const compressed = new ArrayBuffer(16);
-    const decode = player.decodePlaybackLoad(load, compressed);
+    const decode = player.decodePlaybackLoad(load, compressed, 60);
     await tick();
     assert.equal(controller.signal.aborted, false);
     assert.equal(audio.decodeCalls.length, 0);
@@ -119,7 +127,7 @@ test('paused stale load wakes and cannot decode or overwrite the next song', asy
     const { player, audio, queue } = fixture();
     const token = player.beginPlaybackAction(), load = player.getPlaybackLoad(token);
     player.requestPlaybackPause();
-    const result = player.decodePlaybackLoad(load, new ArrayBuffer(8)).catch(error => error);
+    const result = player.decodePlaybackLoad(load, new ArrayBuffer(8), 60).catch(error => error);
     await tick();
     queue.curIdx = 1;
     player.beginPlaybackAction();
@@ -132,7 +140,7 @@ test('pause during decode stays paused after decode and resume reuses AudioBuffe
     const token = player.beginPlaybackAction(), load = player.getPlaybackLoad(token);
     let finish;
     audio.decodeHook = () => new Promise(resolve => { finish = resolve; });
-    const decode = player.decodePlaybackLoad(load, new ArrayBuffer(16));
+    const decode = player.decodePlaybackLoad(load, new ArrayBuffer(16), 60);
     player.requestPlaybackPause();
     finish(audio.decoded);
     player.audioBuffer = await decode;

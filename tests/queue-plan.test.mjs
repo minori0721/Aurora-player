@@ -43,13 +43,61 @@ test('explicit base selection preserves pending manual entries without duplicati
     assert.equal(state.base.length, 3);
 });
 
-test('random base selection honors its locked target and never shuffles an enqueued album', () => {
+test('shuffle consumes a full round, reuses peeks and avoids boundary repeats', () => {
+    const state = plan();
+    const draw = () => state.nextIndex(1, null, () => 0.6);
+    const round = [state.index];
+    for (let i = 0; i < 11; i++) {
+        const index = draw();
+        assert.notEqual(index, state.index);
+        assert.equal(index, state.nextIndex(1));
+        state.select(index);
+        round.push(index);
+        if (round.length === 3) {
+            assert.equal(new Set(round).size, 3);
+            round.length = 0;
+        }
+    }
+});
+
+test('shuffle ignores obsolete prefetch locks and never shuffles an enqueued album', () => {
     const state = plan(); state.enqueue([track(20), track(21)]);
     assert.equal(state.items[state.nextIndex(1, 2)].songId, 20); advance(state);
     assert.equal(state.items[state.nextIndex(1, 2)].songId, 21); advance(state);
-    assert.equal(state.nextIndex(1, 2), 2);
+    assert.equal(state.nextIndex(1, 2, () => 0), 1);
     assert.equal(state.nextIndex(1, 0, () => 0), 1);
 });
+
+test('shuffle preserves consumed entries across append, removal and reordering', () => {
+    const p = plan();
+    p.select(p.nextIndex(1, null, () => 0));
+    p.appendBaseTracks([track(4), track(5)]);
+    p.removeBaseTrack(2);
+    p.sortBaseTracks((a, b) => b.songId - a.songId);
+    const draws = [];
+    for (let i = 0; i < 2; i++) {
+        p.select(p.nextIndex(1));
+        draws.push(p.current.songId);
+    }
+    assert.deepEqual(draws.sort(), [4, 5]);
+});
+
+for (const size of [2, 3, 10, 100, 10000]) {
+    test('shuffle without replacement: ' + size, () => {
+        const p = new PlaybackPlan();
+        p.reset(Array.from({ length: size }, (_, i) => track(i + 1)));
+        for (let round = 0; round < 3; round++) {
+            const seen = new Set();
+            for (let i = 0; i < size; i++) {
+                const index = p.nextIndex(1);
+                assert.notEqual(index, p.index);
+                p.select(index);
+                seen.add(index);
+            }
+            assert.equal(seen.size, size);
+        }
+    });
+}
 
 test('empty base and one temporary song stop when manual playback is exhausted', () => {
     const state = new PlaybackPlan(); state.playNow(track(10));

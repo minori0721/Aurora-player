@@ -1,4 +1,5 @@
 import { fmtTime } from '../shared/text.js';
+import { checkAudioSize } from './media.js';
 import { createAudioQualityProbe, describeAudioQualityFromBuffer, parseFlacTagsFromArrayBuffer } from './quality.js';
 import { extractLyricsText } from '../lyrics/parser.js';
 
@@ -28,7 +29,8 @@ export function createLocalPlayback({
         const load = playbackService.getPlaybackLoad(myPlayToken, track);
         const unlockVersion = playbackService.transportVersion;
         const loopEditVersion = loopService.getLoopEditVersion(track);
-        const isCurrent = () => queueRef === queueService.playlist && playbackService.isPlaybackActionCurrent(myPlayToken, track);
+        let failed = false;
+        const isCurrent = () => !failed && queueRef === queueService.playlist && playbackService.isPlaybackActionCurrent(myPlayToken, track);
         playbackService.stopAudio('loading');
         analysisService.resetLoopAnalysisWorkerAudio();
         playbackService.audioBuffer = null;
@@ -103,6 +105,7 @@ export function createLocalPlayback({
         debugService.log(`本地曲目：${track.name}`);
 
         try {
+            checkAudioSize(track.file.size);
             let ab = null;
             // 只复用当前队列中身份一致的预加载目标，等待不超过 1 秒，超时立即回退到本地读取。
             const localPreloadMatches = prefetchService.hasLockedNextPreloadTarget(queueService.playlist, i, track) && prefetchService.nextPreloadKind === 'local';
@@ -181,7 +184,7 @@ export function createLocalPlayback({
 
             domService.el.bufferLine.style.width = '60%';
             const localQualityProbe = createAudioQualityProbe(ab, track.file.name, { type: track.file.name.split('.').pop().toLowerCase(), size: track.file.size });
-            const decodedBuffer = await playbackService.decodePlaybackLoad(load, ab);
+            const decodedBuffer = await playbackService.decodePlaybackLoad(load, ab, 0, localQualityProbe);
             playbackService.assertPlaybackActionCurrent(myPlayToken, track);
             playbackService.audioBuffer = decodedBuffer;
             domService.el.bufferLine.style.width = '100%';
@@ -211,6 +214,8 @@ export function createLocalPlayback({
         } catch(e) {
             if (!isCurrent()) return;
             if (e.stale || e.message === 'stale') return;
+            failed = true;
+            lyricsService.cancelLocalLyricSession();
             coversService.setMainCover();
             metadataService.pendingQualityInfo = null;
             domService.el.bufferLine.style.width = '0%';
@@ -218,7 +223,7 @@ export function createLocalPlayback({
             lyricsService.showLyricStatus(e?.message || String(e));
             playbackService.setPlaybackStatus('error', { error: e?.message || String(e) });
             debugService.log("本地播放失败：" + e, 'error');
-            alert("播放失败，请查看日志面板");
+            if (e.code !== 'AUDIO_BUDGET') alert("播放失败，请查看日志面板");
         } finally {
             playbackService.releasePlaybackLoad(load);
         }

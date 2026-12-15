@@ -1,3 +1,5 @@
+import { readPreference } from '../storage/preferences.js';
+
 // A media element owns its browser buffer. It is not an application audio-file cache.
 export function createMediaTransport(url, { element = document.createElement('audio'), startupMs = 10000, stallMs = 15000 } = {}) {
     let disposed = false, settled = false, callbacks = {}, source = null;
@@ -96,8 +98,41 @@ export function createMediaTransport(url, { element = document.createElement('au
 }
 
 export function readPlaybackPreference(storage) {
-    try { return (storage ?? globalThis.localStorage)?.getItem('aurora_playback_mode') === 'complete' ? 'complete' : 'stream'; }
-    catch (_) { return 'stream'; }
+    return readPreference('aurora_playback_mode', storage) === 'complete' ? 'complete' : 'stream';
+}
+
+export function completeAudioLimit() {
+    const compact = typeof matchMedia === 'function' && matchMedia('(max-width: 700px)').matches;
+    const memory = Number(globalThis.navigator?.deviceMemory);
+    return (compact || memory > 0 && memory <= 4 ? 64 : 128) * 1024 * 1024;
+}
+
+export function checkAudioSize(size, limit = completeAudioLimit()) {
+    if (size > limit) throw Object.assign(new Error(`完整音频超过 ${limit / 1048576} MiB 上限，请选择较小的文件或使用流式播放`),
+        { code: 'AUDIO_BUDGET' });
+}
+
+// Inspect the local Blob without reading the entire file into a second JS buffer.
+export function readAudioDuration(blob, load) {
+    if (!blob.size || typeof URL.createObjectURL !== 'function') return 0;
+    const element = document.createElement('audio');
+    if (!element.load) return 0;
+    const url = URL.createObjectURL(blob);
+    return new Promise(resolve => {
+        const finish = () => {
+            const duration = element.duration;
+            clearTimeout(timer);
+            load.cancelProbe = element.onloadedmetadata = element.onerror = null;
+            element.removeAttribute('src');
+            element.load();
+            URL.revokeObjectURL(url);
+            resolve(Number.isFinite(duration) ? duration : 0);
+        };
+        const timer = setTimeout(finish, 3000);
+        load.cancelProbe = element.onloadedmetadata = element.onerror = finish;
+        element.preload = 'metadata';
+        element.src = url;
+    });
 }
 
 export function pcmSizeEstimate(duration, sampleRate = 48000, channels = 2) {

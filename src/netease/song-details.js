@@ -1,4 +1,3 @@
-import { cleanCookie } from '../shared/text.js';
 import { normalizeMusicSong } from './models.js';
 import { createRequestPriority } from '../storage/cache.js';
 
@@ -106,10 +105,9 @@ export function createSongDetails({ api, auth, cache, content, debug, onlinePlay
             inFlight.set(id, record);
         });
         auth.accountAbortControllers?.add(job.controller);
-        const cookie = snapshot.cookie ? `&cookie=${encodeURIComponent(cleanCookie(snapshot.cookie))}` : '';
-        const url = api.buildApiUrl(`/song/detail?ids=${ids.slice().sort((a, b) => a - b).join(',')}${cookie}`);
+        const url = api.buildApiUrl(`/song/detail?ids=${ids.slice().sort((a, b) => a - b).join(',')}`);
         Promise.resolve().then(() => transfer.withRequestTimeout(job.controller.signal, REQUEST_TIMEOUT_MS, '歌曲详情超时', signal =>
-            cache.cachedFetchJson(url, { signal, useQueue: true, priority, requestPriority: job.priority,
+            cache.cachedFetchJson(url, { signal, accountCookie: snapshot.cookie, useQueue: true, priority, requestPriority: job.priority,
                 cachePredicate: data => Array.isArray(data.songs) && ids.every(id => data.songs.some(song => Number(song?.id) === id && typeof song?.name === 'string')) }, 300_000)
         )).then(json => {
             if (!scopeCurrent(snapshot) || job.controller.signal.aborted) throw abortError();

@@ -5,7 +5,7 @@ import { canRevalidateJson, describeJsonCache, jsonCacheEntryBytes, jsonCacheEvi
 import { createLyricRequests, lyricCacheTtl } from '../src/lyrics/requests.js';
 import { createTransfer } from '../src/audio/transfer.js';
 import { createMemoryIndexedDb } from './helpers/indexeddb.mjs';
-import { isMusicStaticResponse } from '../src/netease/content.js';
+import { isMusicStaticResponse, isSearchResponse } from '../src/netease/content.js';
 
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
@@ -32,6 +32,51 @@ function fixture(t) {
     };
     return { cache, indexedDB, calls, state, seed };
 }
+
+test('shared JSON deadline starts at dispatch, aborts stuck bodies and frees the queue', async t => {
+    const f = fixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    f.state.handler = () => f.calls.length <= 3 ? { ok: true, json: () => new Promise(() => {}) } : response(payload('ok'));
+    const stuck = [1, 2, 3].map(i => assert.rejects(f.cache.cachedFetchJson(albumUrl(i)), { name: 'TimeoutError' }));
+    await settle();
+    t.mock.timers.tick(14000);
+    const next = f.cache.cachedFetchJson(albumUrl(4));
+    await settle();
+    assert.equal(f.calls.length, 3);
+    t.mock.timers.tick(1000);
+    await Promise.all(stuck);
+    assert.equal((await next).name, 'ok');
+    assert.ok(f.calls.slice(0, 3).every(call => call.options.signal.aborted));
+});
+
+test('malformed search data is not cached; valid empty pages are', async t => {
+    const f = fixture(t);
+    for (const kind of ['song', 'album', 'artist']) {
+        const get = () => f.cache.cachedFetchJson('/cloudsearch?type=' + kind, { cachePredicate: data => isSearchResponse(kind, data) });
+        const before = f.calls.length;
+        f.state.handler = () => response({ code: 200, result: null });
+        await get();
+        f.state.handler = () => response({ code: 200, result: { [kind + 'Count']: 0 } });
+        await get(); await get();
+        assert.equal(f.calls.length - before, 2);
+    }
+});
+
+test('account POSTs deduplicate within a session but never share backend URLs or disk entries', async t => {
+    const f = fixture(t);
+    const read = accountCookie => f.cache.cachedFetchJson(albumUrl(42), { accountCookie }, 1000);
+    await Promise.all([read('synthetic-a'), read('synthetic-a'), read('synthetic-b')]);
+    await read('synthetic-b');
+    assert.equal(f.calls.length, 2);
+    assert.notEqual(f.calls[0].url, f.calls[1].url);
+    assert.equal(f.indexedDB.stores.get('metadata').size, 0);
+    for (const { url, options } of f.calls) {
+        assert.doesNotMatch(url, /synthetic|cookie/i);
+        assert.equal(options.credentials, 'omit');
+        assert.equal(options.method, 'POST');
+        assert.match(JSON.parse(options.body).cookie, /^synthetic-[ab]$/);
+    }
+});
 
 test('stale reuse requires opt-in, a public static endpoint and a credential-free GET', t => {
     fixture(t);

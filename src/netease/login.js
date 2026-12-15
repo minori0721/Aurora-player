@@ -1,4 +1,5 @@
 import { cleanCookie, escapeHtml, toHttps } from '../shared/text.js';
+import { accountPostOptions, accountUrl } from './api.js';
 import { MUSIC_ROUTE_PREFIX, parseMusicRoute } from './routes.js';
 
 export const SMS_RESEND_MS = 60000;
@@ -28,7 +29,7 @@ function errorMessage(data, fallback) {
 
 export function createLoginPage({ api, browser, dom, publicProfile, captureAuthSnapshot, isAuthSnapshotCurrent, commitLogin } = {},
     { environment = window, document: doc = document } = {}) {
-    let session = null, lastMode = null, requestId = 0, countdownTimer = 0, initialized = false;
+    let session = null, lastMode = null, countdownTimer = 0, initialized = false;
     const cooldowns = new Map();
     const node = id => doc.getElementById(id);
     const now = () => environment.Date?.now() ?? Date.now();
@@ -116,12 +117,11 @@ export function createLoginPage({ api, browser, dom, publicProfile, captureAuthS
             }, LOGIN_TIMEOUT_MS);
         });
         try {
-            const separator = path.includes('?') ? '&' : '?';
-            const url = api.buildApiUrl(`${path}${separator}timestamp=${now()}&loginNonce=${++requestId}`);
+            const url = api.buildApiUrl(accountUrl(path, now()));
             return await Promise.race([stopped, (async () => {
                 const response = await environment.fetch(url, {
-                    method: data ? 'POST' : 'GET', cache: 'no-store', credentials: 'omit', signal: controller.signal,
-                    ...(data ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {})
+                    ...(data ? accountPostOptions(data) : { method: 'GET', cache: 'no-store', credentials: 'omit' }),
+                    signal: controller.signal
                 });
                 const retry = response.headers?.get('Retry-After')?.trim() || '';
                 const retryAt = /^\d+$/.test(retry) ? now() + Number(retry) * 1000 : Date.parse(retry);

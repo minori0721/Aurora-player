@@ -1,4 +1,5 @@
-import { cleanCookie, escapeHtml, toHttps } from '../shared/text.js';
+import { escapeHtml, toHttps } from '../shared/text.js';
+import { accountReadOptions, accountReadUrl } from './api.js';
 import { coverImageUrl } from '../shared/cover-url.js';
 import { positiveMusicInteger } from './routes.js';
 import { normalizeMusicSong } from './models.js';
@@ -311,7 +312,9 @@ export function createOnlinePlaylist({
             && job.generation === authService.authGeneration && myLoadToken === _currentPlaylistLoadToken;
         const cookieSnapshot = authService.neteaseCookie;
         const guest = !cookieSnapshot || authService.loginStatus === 'expired';
-        const cookieParam = `&cookie=${encodeURIComponent(guest ? GUEST_PLAYLIST_COOKIE : cleanCookie(cookieSnapshot))}&noCookie=true`;
+        const cookieParam = guest ? `&cookie=${encodeURIComponent(GUEST_PLAYLIST_COOKIE)}&noCookie=true` : '&noCookie=true';
+        const access = guest ? { credentials: 'omit' } : accountReadOptions(cookieSnapshot);
+        const readUrl = path => guest ? apiService.buildApiUrl(path) : accountReadUrl(apiService.buildApiUrl(path));
         let readAs = guest ? 'guest' : normalizePlaylistReader(authService.neteaseUser?.userId);
         if (!guest) void authService.waitForLoginStatus().then(valid => {
             if (signal.aborted || job.generation !== authService.authGeneration || cookieSnapshot !== authService.neteaseCookie
@@ -327,8 +330,8 @@ export function createOnlinePlaylist({
         }).catch(() => debugService.log('歌单读取身份尚未确认，保留现有来源记录', 'warn'));
 
         try {
-            const detailUrl = apiService.buildApiUrl(`/playlist/detail?id=${playlistId}&s=0${cookieParam}&timestamp=${Date.now()}`);
-            const detailJson = await transferService.fetchJsonWithStageTimeout(detailUrl, { signal, credentials: 'omit', cache: 'no-store' }, 15_000, '获取歌单信息超时');
+            const detailUrl = readUrl(`/playlist/detail?id=${playlistId}&s=0${cookieParam}&timestamp=${Date.now()}`);
+            const detailJson = await transferService.fetchJsonWithStageTimeout(detailUrl, { signal, ...access, cache: 'no-store' }, 15_000, '获取歌单信息超时');
             if (!isCurrent()) return;
             if (detailJson.code !== 200 || !detailJson.playlist) throw new Error('歌单不存在或当前账号无权访问');
 
@@ -422,13 +425,13 @@ export function createOnlinePlaylist({
                 const path = legacy
                     ? `/playlist/track/all?id=${playlistId}&limit=50&offset=${legacyBaseOffset + batchIndex * 50}${cookieParam}`
                     : `/song/detail?ids=${encodeURIComponent(ids.join(','))}${cookieParam}`;
-                const url = apiService.buildApiUrl(path);
+                const url = readUrl(path);
                 let delay = 300;
                 let lastError = null;
                 for (let attempt = 0; attempt < 4; attempt++) {
                     if (!isCurrent()) throw new DOMException('aborted', 'AbortError');
                     try {
-                        const json = await transferService.fetchJsonWithStageTimeout(url, { signal, credentials: 'omit' }, 12_000, `歌曲批次 ${batchIndex + 1} 超时`);
+                        const json = await transferService.fetchJsonWithStageTimeout(url, { signal, ...access }, 12_000, `歌曲批次 ${batchIndex + 1} 超时`);
                         if (!Array.isArray(json.songs)) throw new Error('歌曲批次响应无效');
                         return json.songs;
                     } catch (error) {

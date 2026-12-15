@@ -223,6 +223,40 @@ test('autoplay rejection does not trigger a full download', async t => {
     assert.equal(f.player.playbackWantsPlay, false);
 });
 
+test('manual play retries a failed automatic fallback once and preserves the playhead', async t => {
+    let count = 0;
+    const f = fixture(t, new Media(), async () => {
+        if (++count === 1) throw new Error('temporary failure');
+        return { buffer: { duration: 120 } };
+    });
+    await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
+    f.element.currentTime = 39;
+    f.element.dispatchEvent({ type: 'error' }); await tick();
+    assert.equal(f.player.playbackState.status, 'error');
+    assert.equal(count, 1);
+    await Promise.all([f.player.requestPlaybackPlay(), f.player.requestPlaybackPlay()]);
+    assert.equal(count, 2);
+    assert.equal(f.player.sourceNode.started[1], 39);
+});
+
+test('an explicit retry during an outage resumes once when connectivity returns', async t => {
+    let attempts = 0;
+    const f = fixture(t, new Media(), async () => {
+        if (++attempts === 1) throw new Error('transfer failed');
+        return { buffer: { duration: 120 } };
+    });
+    await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
+    f.element.dispatchEvent({ type: 'error' }); await tick();
+    navigator.onLine = false;
+    await f.player.requestPlaybackPlay();
+    assert.equal(attempts, 1);
+    navigator.onLine = true;
+    window.dispatchEvent({ type: 'online' }); await tick();
+    window.dispatchEvent({ type: 'online' }); await tick();
+    assert.equal(attempts, 2);
+    assert.equal(f.player.playbackState.status, 'playing');
+});
+
 test('a stream error falls back once to the complete engine at the current position', async t => {
     const f = fixture(t); await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
     f.element.currentTime = 39; f.element.error = { code: 3 };
@@ -242,6 +276,18 @@ test('native end advances once and events from a disposed media cannot advance t
 test('PCM budget refuses unsafe promotion before decode', async t => {
     const f = fixture(t); await f.ready;
     await assert.rejects(f.player.decodeCompleteData(new ArrayBuffer(4), 36000), /占用过高/);
+    assert.equal(Audio.instances.at(-1).decodeCalls.length, 0);
+});
+
+test('unreadable metadata cannot bypass the PCM limit even for a tiny file', async t => {
+    const f = fixture(t); await f.ready;
+    const probe = new Media();
+    probe.duration = NaN;
+    document.createElement = () => probe;
+    const pending = f.player.decodePlaybackLoad(f.load, new ArrayBuffer(32));
+    probe.onerror();
+    await assert.rejects(pending, { code: 'AUDIO_BUDGET' });
+    assert.equal(f.load.cancelProbe, null);
     assert.equal(Audio.instances.at(-1).decodeCalls.length, 0);
 });
 

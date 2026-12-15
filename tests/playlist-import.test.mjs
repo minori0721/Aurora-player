@@ -52,7 +52,10 @@ for (const guest of [false, true]) {
         assert.equal(f.calls[0].options.cache, 'no-store');
         assert.ok(Number(f.calls[0].url.searchParams.get('timestamp')) > 0);
         assert.ok(f.calls.every(call => call.options.credentials === 'omit' && call.url.searchParams.get('noCookie') === 'true'));
-        assert.equal(f.calls[0].url.searchParams.get('cookie'), guest ? 'os=pc' : 'MUSIC_U=synthetic');
+        for (const { url, options } of f.calls) {
+            assert.equal(url.searchParams.get('cookie'), guest ? 'os=pc' : null);
+            if (!guest) assert.equal(JSON.parse(options.body).cookie, 'MUSIC_U=synthetic');
+        }
     });
 }
 

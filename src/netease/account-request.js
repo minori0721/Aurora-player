@@ -1,4 +1,5 @@
 import { cleanCookie } from '../shared/text.js';
+import { accountPostOptions, accountUrl } from './api.js';
 
 function requestError(message, { name = 'AccountRequestError', apiCode = null, status = null, uncertain = false } = {}) {
     return Object.assign(new Error(message), { name, apiCode, status, uncertain });
@@ -44,8 +45,6 @@ export function normalizeApiBody(payload, { status = null } = {}) {
 }
 
 export function createAccountRequest({ api, auth } = {}) {
-    const nonce = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    let sequence = 0;
     return async function request(path, data = {}, { signal, timeoutMs = 15000 } = {}) {
         const snapshot = auth.captureAuthSnapshot();
         const controller = new AbortController();
@@ -62,9 +61,8 @@ export function createAccountRequest({ api, auth } = {}) {
             || [...parsed.searchParams.keys()].some(key => /cookie|token|password|csrf/i.test(key))) {
             throw requestError('账号请求路径无效');
         }
-        const separator = path.includes('?') ? '&' : '?';
-        const url = api.buildApiUrl(`${path}${separator}timestamp=${Date.now()}&accountNonce=${nonce}-${++sequence}`);
-        const body = JSON.stringify({ ...data, cookie: cleanCookie(snapshot.cookie) });
+        const url = api.buildApiUrl(accountUrl(path));
+        const options = accountPostOptions({ ...data, cookie: cleanCookie(snapshot.cookie) });
         const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120000) : 15000;
         signal?.addEventListener('abort', abortExternal, { once: true });
         auth.accountAbortControllers?.add(controller);
@@ -78,10 +76,7 @@ export function createAccountRequest({ api, auth } = {}) {
                 started = true;
                 let response;
                 try {
-                    response = await fetch(url, {
-                        method: 'POST', credentials: 'omit', cache: 'no-store',
-                        headers: { 'Content-Type': 'application/json' }, body, signal: controller.signal
-                    });
+                    response = await fetch(url, { ...options, signal: controller.signal });
                 } catch (_) {
                     if (controller.signal.aborted) throw abortedError();
                     throw requestError('账号请求连接失败，请先检查操作结果', { uncertain: true });

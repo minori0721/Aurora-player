@@ -1,14 +1,10 @@
 import { MATCH_SOURCE_ORDERS, MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
-import { SOURCE_AUDIT_VERSION, sourceDay } from './update-match-sources.mjs';
+import { SOURCE_AUDIT_VERSION, sourceDay, highPrecision, summarizeSources } from './update-match-sources.mjs';
 
 const DAY = 86400000;
 const PROFILES = ['balanced', 'lossless', 'hires'];
 const sourceName = name => typeof name === 'string' && /^[a-z0-9_-]+$/.test(name);
 const safeId = id => Number.isSafeInteger(id) && id > 0;
-const median = values => {
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
-};
 
 // Whitelist fields before historical reports enter aggregation or Markdown.
 export function validateSourceSnapshot(raw) {
@@ -22,8 +18,10 @@ export function validateSourceSnapshot(raw) {
         day: raw.day, apiHost: raw.apiHost, origin: raw.origin };
     if (raw.status === 'inconclusive') return { ...envelope, status: 'inconclusive', directory: { available: [] }, samples: [], rows: [] };
     const available = raw.directory?.available;
+    const tested = raw.directory?.tested ?? available;
+    if (!Array.isArray(tested) || tested.length > 12 || !tested.every(sourceName) || new Set(tested).size !== tested.length) return null;
     if (!Array.isArray(available) || available.length < 1 || available.length > 12
-        || !available.every(sourceName) || new Set(available).size !== available.length
+        || !available.every(name => tested.includes(name)) || new Set(available).size !== available.length
         || !Array.isArray(raw.samples) || raw.samples.length < 2 || raw.samples.length > 6
         || !raw.samples.every(sample => sample && safeId(sample.id))
         || new Set(raw.samples.map(sample => sample.id)).size !== raw.samples.length
@@ -33,7 +31,7 @@ export function validateSourceSnapshot(raw) {
     for (const row of raw.rows) {
         if (!row) return null;
         const key = `${row.source}:${row.id}`;
-        if (!available.includes(row.source) || !ids.has(row.id) || seen.has(key)
+        if (!tested.includes(row.source) || !ids.has(row.id) || seen.has(key)
             || typeof row.ok !== 'boolean' || !Number.isFinite(row.elapsedMs) || row.elapsedMs < 0) return null;
         seen.add(key);
         if (row.ok && (!['mp3', 'flac'].includes(row.format) || !Number.isFinite(row.sampleRate)
@@ -43,14 +41,14 @@ export function validateSourceSnapshot(raw) {
             ...(row.ok ? { format: row.format, sampleRate: row.sampleRate, bits: row.bits } :
                 { reason: /^[A-Z][A-Z0-9_]{0,63}$/.test(row.reason) ? row.reason : 'PROBE_FAILED' }) });
     }
-    const complete = rows.length === available.length * ids.size;
+    const complete = rows.length === tested.length * ids.size;
     const rateLimited = rows.some(row => row.reason === 'API_RATE_LIMITED');
     const usable = raw.status === 'ready' && complete && !rateLimited && rows.some(row => row.ok);
     return { ...envelope, status: usable ? 'ready' : 'inconclusive',
-        directory: { available: [...available] }, samples: raw.samples.map(sample => ({ id: sample.id })), rows };
+        directory: { available: [...available], tested: [...tested] }, samples: raw.samples.map(sample => ({ id: sample.id })), rows };
 }
 
-export function selectSourceHistory(records, { now = new Date(), apiHost, origin } = {}) {
+export function selectSourceHistory(records, { now = new Date(), apiHost, origin, windowDays = 7 } = {}) {
     const today = Date.parse(sourceDay(now));
     const days = new Map();
     for (const raw of records) {
@@ -58,7 +56,7 @@ export function selectSourceHistory(records, { now = new Date(), apiHost, origin
         if (!record || (apiHost && record.apiHost !== apiHost) || (origin && record.origin !== origin)
             || Date.parse(record.recordedAt) > new Date(now).getTime() + 300000) continue;
         const age = (today - Date.parse(record.day)) / DAY;
-        if (age < 0 || age > 6) continue;
+        if (age < 0 || age >= windowDays) continue;
         const previous = days.get(record.day);
         if (!previous || Date.parse(record.recordedAt) > Date.parse(previous.recordedAt)
             || (record.recordedAt === previous.recordedAt && record.status === 'inconclusive')) days.set(record.day, record);
@@ -69,14 +67,25 @@ export function selectSourceHistory(records, { now = new Date(), apiHost, origin
 
 export function planWeeklySourceUpdate(records, { now = new Date(), orders = MATCH_SOURCE_ORDERS,
     apiHost, origin } = {}) {
-    const history = selectSourceHistory(records, { now, apiHost, origin });
+    const extended = selectSourceHistory(records, { now, apiHost, origin, windowDays: 30 });
+    const history = extended.filter(day => Date.parse(sourceDay(now)) - Date.parse(day.day) < 7 * DAY);
     const latest = history[0];
     const valid = history.filter(day => day.status === 'ready');
     const base = { status: 'inconclusive', changed: false, orders, metrics: [], history, days: valid.length };
     if (!latest || latest.day !== sourceDay(now) || latest.status !== 'ready') return { ...base, reason: 'LATEST_SAMPLE_UNAVAILABLE' };
     if (valid.length < 3) return { ...base, reason: 'INSUFFICIENT_DAYS' };
-    const available = latest.directory.available;
-    const metrics = available.map(source => {
+    const configured = new Set(Object.values(orders).flat().filter(Boolean));
+    const sources = [...new Set([...latest.directory.tested, ...configured])];
+    const metrics = summarizeSources(sources, valid.flatMap(day => day.rows)).map(summary => {
+        const { source } = summary;
+        let failedDays = 0;
+        for (const day of extended) {
+            if (day.status !== 'ready' || !day.directory.tested.includes(source)) continue;
+            if (day.rows.some(row => row.source === source && row.ok)) break;
+            failedDays++;
+        }
+        const missing = !latest.directory.available.includes(source);
+        const retire = missing && latest.directory.tested.includes(source) && failedDays >= 7;
         const daily = valid.flatMap(day => {
             const attempts = day.rows.filter(row => row.source === source);
             if (!attempts.length) return [];
@@ -89,19 +98,18 @@ export function planWeeklySourceUpdate(records, { now = new Date(), orders = MAT
             + day.weight * day.attempts.filter(predicate).length / day.attempts.length, 0) / (totalWeight || 1);
         const successful = daily.flatMap(day => day.successful);
         const recent = latest.rows.filter(row => row.source === source);
-        return { source, days: daily.length, attempts: daily.reduce((sum, day) => sum + day.attempts.length, 0),
-            successes: successful.length, distinctSongs: new Set(successful.map(row => row.id)).size,
+        return { ...summary, days: daily.length, missing, retire, failedDays,
+            distinctSongs: new Set(successful.map(row => row.id)).size,
             stableDays: daily.filter(day => day.successful.length >= 2).length,
             availableRate: rate(row => row.ok), mp3Rate: rate(row => row.ok && row.format === 'mp3'),
             flacRate: rate(row => row.ok && row.format === 'flac'),
-            hiresRate: rate(row => row.ok && row.format === 'flac' && (row.bits > 16 || row.sampleRate > 48000)),
-            medianMs: median(successful.map(row => row.elapsedMs)),
+            hiresRate: rate(row => row.ok && highPrecision(row)),
+            active: recent.some(row => row.ok),
             recentOutage: recent.length >= 3 && !recent.some(row => row.ok) };
     });
-    const configured = new Set(Object.values(orders).flat().filter(Boolean));
-    const accepted = metrics.filter(item => configured.has(item.source)
-        || (item.stableDays >= 3 && item.distinctSongs >= 3));
-    if (accepted.length < 2) return { ...base, metrics, reason: 'INSUFFICIENT_SOURCES' };
+    const accepted = metrics.filter(item => !item.retire && (configured.has(item.source)
+        || (!item.missing && item.stableDays >= 3 && item.distinctSongs >= 3)));
+    if (accepted.filter(item => item.active).length < 2) return { ...base, metrics, reason: 'INSUFFICIENT_SOURCES' };
     const next = {};
     for (const profile of PROFILES) {
         const previous = orders[profile].filter(source => accepted.some(item => item.source === source));
@@ -135,6 +143,14 @@ export function formatWeeklySourceReport(result) {
     lines.push('', '| 来源 | 有效天数 | 成功/检测 | 加权可用率 | 加权 FLAC 率 | 加权高精度率 | 耗时中位数 | 最新全失败 |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const item of result.metrics) lines.push(`| ${item.source} | ${item.days} | ${item.successes}/${item.attempts} | ${percent(item.availableRate)} | ${percent(item.flacRate)} | ${percent(item.hiresRate)} | ${item.medianMs === null ? '-' : `${item.medianMs}ms`} | ${item.recentOutage ? '是' : '否'} |`);
+    for (const item of result.metrics) {
+        const action = result.status !== 'ready' ? '证据不足，维持原名单'
+            : item.retire ? '上游缺失且连续七个有效日失败，建议移除'
+            : !result.orders.balanced.includes(item.source) ? '新来源证据不足，继续观察'
+            : item.missing ? '上游缺失，保留实测来源'
+            : item.recentOutage ? '最新检测全部失败，保留并降序' : '纳入排序';
+        lines.push(`- ${item.source}：连续失败 ${item.failedDays} 个有效日，${action}。`);
+    }
     if (result.status === 'ready') {
         lines.push('', '### 建议顺序', '');
         for (const profile of PROFILES) lines.push(`- ${profile}: ${result.orders[profile].map(name => name || 'auto').join(' → ')}`);

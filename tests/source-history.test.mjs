@@ -69,9 +69,9 @@ test('small weighted differences preserve order and format-specific profiles rem
 });
 
 test('a latest source-specific outage outranks old successes without removing the source', () => {
-    const result = planWeeklySourceUpdate(week(age => snapshot(age, { a: age === 0 ? 0 : 6, b: 3 })),
-        { now: NOW, orders: orders(['a', 'b']) });
-    assert.deepEqual(result.orders.balanced, ['b', 'a', null]);
+    const result = planWeeklySourceUpdate(week(age => snapshot(age, { a: age === 0 ? 0 : 6, b: 3, c: 2 })),
+        { now: NOW, orders: orders(['a', 'b', 'c']) });
+    assert.deepEqual(result.orders.balanced, ['b', 'c', 'a', null]);
     assert.equal(result.metrics.find(item => item.source === 'a').recentOutage, true);
 });
 
@@ -87,13 +87,38 @@ test('missing current data, a current global outage, and fewer than three days p
     }
 });
 
-test('new sources require three successful days and distinct songs while retired modules disappear', () => {
+test('new sources require three successful days; missing historical observations never retire sources', () => {
     const records = week(age => snapshot(age, { a: 6, b: 6, fresh: age < 2 ? 6 : 0, narrow: 2 }));
     const initial = orders(['retired', 'a', 'b']);
     const result = planWeeklySourceUpdate(records, { now: NOW, orders: initial });
-    assert.deepEqual(result.orders.balanced, ['a', 'b', null]);
+    assert.deepEqual(result.orders.balanced, ['retired', 'a', 'b', null]);
     records[2] = snapshot(2, { a: 6, b: 6, fresh: 6, narrow: 2 });
     assert.ok(planWeeklySourceUpdate(records, { now: NOW, orders: initial }).orders.balanced.includes('fresh'));
+});
+
+test('retirement requires seven observed failures in thirty days; outages skip and success resets', () => {
+    const day = (age, successes = 0) => {
+        const record = snapshot(age, { a: 6, b: 4, legacy: successes, weak: 0 });
+        record.directory = { available: ['a', 'b', 'weak'], tested: record.directory.available };
+        return record;
+    };
+    const records = [0, 1, 3, 4, 7, 10].map(age => day(age));
+    records.push({ ...day(2), status: 'inconclusive' }, day(31));
+    const report = () => planWeeklySourceUpdate(records, { now: NOW, orders: orders(['legacy', 'weak', 'a', 'b']) });
+    assert.ok(report().orders.balanced.includes('legacy'));
+    records.push(day(29));
+    assert.equal(report().orders.balanced.includes('legacy'), false);
+    assert.ok(report().orders.balanced.includes('weak'));
+    assert.equal(report().days, 4);
+    records.push(day(6, 1));
+    assert.ok(report().orders.balanced.includes('legacy'));
+    assert.equal(report().metrics.find(item => item.source === 'legacy').failedDays, 4);
+});
+
+test('a zero-hit source cannot satisfy the minimum viable catalog', () => {
+    const result = planWeeklySourceUpdate(week(age => snapshot(age, { a: 6, b: 0 })), { now: NOW, orders: orders(['a', 'b']) });
+    assert.equal(result.reason, 'INSUFFICIENT_SOURCES');
+    assert.equal(result.changed, false);
 });
 
 test('slow timing matters only after quality ties and adequate daily evidence', () => {
@@ -119,6 +144,23 @@ test('snapshots exclude secret-like extra fields and reject malformed or partial
     assert.equal(validateSourceSnapshot(limited).status, 'inconclusive');
     const result = planWeeklySourceUpdate([raw, snapshot(1), snapshot(2)], { now: NOW, orders: orders(['a', 'b']) });
     assert.doesNotMatch(formatWeeklySourceReport(result), /secret-cookie|secret-link|cdn.test/);
+});
+
+test('weekly history bounds concurrent artifact downloads and preserves run order', async () => {
+    const runs = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, head_branch: 'main',
+        head_repository: { full_name: 'owner/repo' }, event: 'schedule', status: 'completed',
+        created_at: new Date(NOW.getTime() - i * 60000).toISOString() }));
+    let active = 0, peak = 0;
+    const records = await collectSourceHistory({ repository: 'owner/repo', branch: 'main', runId: 101,
+        directory: 'work/history', now: NOW, executeImpl: async (_, args) => {
+            if (args[0] === 'api') return { stdout: JSON.stringify({ workflow_runs: runs }) };
+            peak = Math.max(peak, ++active);
+            await new Promise(resolve => setImmediate(resolve));
+            active--;
+            if (Number(args[2]) % 5 === 0) throw new Error('timeout');
+        }, readImpl: async file => Number(path.basename(path.dirname(file))) });
+    assert.equal(peak, 4);
+    assert.deepEqual(records, runs.map(run => run.id).filter(id => id % 5 !== 0));
 });
 
 test('cross-run collection restricts branch, event and repository and tolerates missing artifacts', async () => {

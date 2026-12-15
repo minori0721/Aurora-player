@@ -1,7 +1,8 @@
 import { getNeteaseSongArtists } from '../lyrics/matching.js';
-import { createMediaTransport, pcmSizeEstimate, readPlaybackPreference } from './media.js';
+import { checkAudioSize, completeAudioLimit, createMediaTransport, pcmSizeEstimate, readAudioDuration, readPlaybackPreference } from './media.js';
 import { createMediaSession } from './media-session.js';
 import { fmtTime } from '../shared/text.js';
+import { savePreference } from '../storage/preferences.js';
 
 export function createPlayback({
     analysis: analysisService,
@@ -96,6 +97,7 @@ export function createPlayback({
     function disposeStream() {
         const session = streamSession;
         streamSession = null;
+        session?.load.cancelProbe?.();
         if (session?.resumeOnline) window.removeEventListener?.('online', session.resumeOnline);
         session?.media.dispose();
         if (session) onlineResource?.releaseEncoded?.();
@@ -110,13 +112,13 @@ export function createPlayback({
     }
 
     function assertPcmBudget(duration, channels = 2) {
-        const compact = typeof matchMedia === 'function' && matchMedia('(max-width: 700px)').matches;
-        const lowMemory = Number(navigator.deviceMemory) > 0 && Number(navigator.deviceMemory) <= 4;
-        const limit = (compact || lowMemory ? 128 : 256) * 1024 * 1024;
-        if (pcmSizeEstimate(duration, actx.sampleRate, channels) > limit) throw new Error('完整解码预计占用过高，请选择较短的音频或继续流式播放');
+        if (pcmSizeEstimate(duration, actx.sampleRate, channels) > completeAudioLimit() * 2) {
+            throw Object.assign(new Error('完整解码预计占用过高，请选择较短的音频或使用流式播放'), { code: 'AUDIO_BUDGET' });
+        }
     }
 
     async function decodeCompleteData(data, duration, channels = 2) {
+        checkAudioSize(data.byteLength);
         assertPcmBudget(duration, channels);
         return actx.decodeAudioData(data);
     }
@@ -129,8 +131,8 @@ export function createPlayback({
         updateEngineLabel(`准备完整音频 · ${reason}`);
         const work = Promise.resolve().then(() => {
             assertPlaybackActionCurrent(token);
-            assertPcmBudget(playbackState.duration);
-            return resource.loadComplete();
+            assertPcmBudget(playbackState.duration, 1);
+            return resource.loadComplete({ retry: !!streamSession?.failure });
         }).then(result => {
             assertPlaybackActionCurrent(token);
             if (onlineResource !== resource) throw Object.assign(new Error('stale'), { stale: true });
@@ -164,7 +166,7 @@ export function createPlayback({
 
     async function prepareStream(load, options) {
         const media = options.media || createMediaTransport(options.url);
-        const session = { media, token: load.token, recovering: false, fallbackUsed: false };
+        const session = { media, load, token: load.token, recovering: false, fallbackUsed: false };
         streamSession = session;
         onlineResource = options;
         const current = () => streamSession === session && isPlaybackActionCurrent(load.token);
@@ -174,7 +176,7 @@ export function createPlayback({
             domService.el.totalTime.textContent = fmtTime(media.duration);
             mediaSession.sync();
         };
-        const recover = async error => {
+        const recover = async (error, manual = false) => {
             if (!current() || session.recovering || error?.name === 'AbortError') return;
             if (error?.name === 'NotAllowedError') {
                 playbackWantsPlay = false;
@@ -188,21 +190,21 @@ export function createPlayback({
                     session.resumeOnline = () => {
                         window.removeEventListener?.('online', session.resumeOnline);
                         session.resumeOnline = null;
-                        if (current() && playbackWantsPlay) recover(error);
+                        if (current() && playbackWantsPlay) recover(error, manual);
                     };
                     window.addEventListener?.('online', session.resumeOnline);
                 }
                 return;
             }
             if (!playbackWantsPlay) { setPlaybackStatus('paused'); return; }
-            if (session.fallbackUsed) { setPlaybackStatus('error', { error: error.message }); return; }
+            if (session.fallbackUsed && !manual) { setPlaybackStatus('error', { error: error.message }); return; }
             session.pendingError = null;
             session.fallbackUsed = true;
             playbackState.pauseTime = getCurrentTime();
             session.recovering = true;
             media.pause();
             setPlaybackStatus(playbackWantsPlay ? 'loading' : 'paused');
-            debugService.log(`流式播放失败，尝试完整加载一次: ${error.message}`, 'warn');
+            debugService.log(manual ? '重新准备完整音频' : `流式播放失败，尝试完整加载一次: ${error.message}`, 'warn');
             try { await activateCompleteAudio('流式回退'); }
             catch (failure) {
                 if (!current()) return;
@@ -238,7 +240,7 @@ export function createPlayback({
         catch (error) {
             if (!current()) throw Object.assign(new Error('stale'), { stale: true });
             await recover(error);
-            if (!audioBuffer && !session.pendingError) throw session.failure || error;
+            if (!audioBuffer && !session.pendingError && !session.failure) throw error;
             return;
         }
         assertPlaybackActionCurrent(load.token);
@@ -264,6 +266,7 @@ export function createPlayback({
         const previousLoad = activePlaybackLoad;
         activePlaybackLoad = null;
         previousLoad?.resume?.();
+        previousLoad?.cancelProbe?.();
         currentAbortController?.abort();
         currentAbortController = null;
         playbackWantsPlay = true;
@@ -323,7 +326,20 @@ export function createPlayback({
             && isPlaybackActionCurrent(load.token, load.track);
     }
 
-    async function decodePlaybackLoad(load, data) {
+    async function decodePlaybackLoad(load, data, duration = 0, probe = {}, promoting = false) {
+        checkAudioSize(data.byteLength);
+        const info = probe.flacInfo || probe.wavInfo || probe.mp3Info;
+        duration = info?.duration || duration;
+        if (!(duration > 0)) {
+            duration = await readAudioDuration(load.track?.file || new Blob([data]), load);
+            assertPlaybackActionCurrent(load.token, load.track);
+            if (!duration) throw Object.assign(new Error('无法确认音频时长，请检查文件或使用流式播放'), { code: 'AUDIO_BUDGET' });
+        }
+        const channels = info?.channels || 2;
+        if (promoting) {
+            assertPlaybackActionCurrent(load.token, load.track);
+            return decodeCompleteData(data, duration, channels);
+        }
         // Keep the compressed buffer in this task, not a second cache, while paused.
         while (isPlaybackLoadCurrent(load) && (!playbackWantsPlay || pendingTransportPlay)) {
             load.phase = 'ready';
@@ -333,12 +349,13 @@ export function createPlayback({
         assertPlaybackActionCurrent(load.token, load.track);
         if (!isPlaybackLoadCurrent(load)) throw Object.assign(new Error('stale'), { stale: true });
         load.phase = 'decoding';
-        return actx.decodeAudioData(data);
+        return decodeCompleteData(data, duration, channels);
     }
 
     function finishPlaybackLoad(load, offset = 0) {
         if (!isPlaybackLoadCurrent(load)) return;
         activePlaybackLoad = null;
+        if (streamSession?.failure || playbackState.isPlaying) return;
         if (playbackWantsPlay && !pendingTransportPlay) startAudio(offset);
         else setPlaybackStatus('paused');
     }
@@ -419,13 +436,16 @@ export function createPlayback({
                 return false;
             }
             if (isPlaybackLoadCurrent(load)) load.resume?.();
-            else if (audioBuffer || streamSession) startAudio(playbackState.pauseTime);
+            else if (streamSession?.failure) {
+                const session = streamSession;
+                return session.recover(session.failure, true).then(() => isPlaybackActionCurrent(token) && !!audioBuffer);
+            } else if (audioBuffer || streamSession) startAudio(playbackState.pauseTime);
             return true;
         }).finally(() => {
             if (pendingTransportPlay === request) {
                 pendingTransportPlay = null;
                 if (isPlaybackLoadCurrent(load)) load.resume?.();
-                else if (guard() && (audioBuffer || streamSession) && !playbackState.isPlaying) startAudio(playbackState.pauseTime);
+                else if (guard() && !streamSession?.failure && (audioBuffer || streamSession) && !playbackState.isPlaying) startAudio(playbackState.pauseTime);
                 updatePlayIcon();
             }
         });
@@ -684,6 +704,7 @@ export function createPlayback({
         ensureCompleteAudio,
         activateCompleteAudio,
         decodeCompleteData,
+        assertPcmBudget,
         seekAudio,
         get gainNode() { return gainNode; },
         get analyser() { return analyser; },
@@ -725,7 +746,7 @@ export function createPlayback({
                 modeSelect.value = playbackPreference;
                 modeSelect.addEventListener('change', () => {
                     playbackPreference = modeSelect.value === 'stream' ? 'stream' : 'complete';
-                    try { localStorage.setItem('aurora_playback_mode', playbackPreference); } catch (_) {}
+                    savePreference('aurora_playback_mode', playbackPreference);
                     debugService.log(`后续在线播放: ${playbackPreference === 'stream' ? '流式优先' : '完整加载'}`);
                 });
             }

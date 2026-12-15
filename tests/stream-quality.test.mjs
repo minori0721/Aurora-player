@@ -155,6 +155,15 @@ function onlineFixture({ type = 'flac', header = async () => flacHeader(), prelo
         get headerCalls() { return headerCalls; }, get fullCalls() { return fullCalls; }, get starts() { return starts; } };
 }
 
+test('stream resource never retains a failed download between preparations', async () => {
+    const f = onlineFixture();
+    await f.start();
+    const first = f.options.loadComplete();
+    await assert.rejects(first, /Unexpected full download/);
+    await assert.rejects(f.options.loadComplete(), /Unexpected full download/);
+    assert.equal(f.fullCalls, 2);
+});
+
 test('playback exposes safe matching failure details instead of a generic missing URL code', async () => {
     const f = onlineFixture(); f.resolved.candidates = [];
     f.resolved.error = Object.assign(new Error('备用音源暂不可用（bikonoo: HTTP 500）'), { code: 'AUDIO_URL_UNAVAILABLE' });

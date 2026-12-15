@@ -63,10 +63,10 @@ export function createResolver({
         matchFailures.clear();
     }
 
-    function getOfficialAudioApiUrl(songId, level, cookieParam) {
+    function getOfficialAudioApiUrl(songId, level) {
         // Rights changes get a fresh key in both the client JSON and API caches.
         const revision = entitlementRevision ? `&entitlementRevision=${entitlementRevision}` : '';
-        return apiService.buildApiUrl(`/song/url/v1?id=${songId}&level=${level}&os=pc${cookieParam}${revision}`);
+        return apiService.buildApiUrl(`/song/url/v1?id=${songId}&level=${level}&os=pc${revision}`);
     }
 
     function pruneNeteaseResolvedAudioCache(now = Date.now()) {
@@ -80,13 +80,12 @@ export function createResolver({
 
     async function invalidateNeteaseResolvedAudioCache(songId, level = authService.neteaseQuality, cookie = authService.neteaseCookie) {
         neteaseResolvedAudioCache.delete(getNeteaseResolvedAudioCacheKey(songId, level, cookie));
-        const cookieParam = cookie ? `&cookie=${encodeURIComponent(cleanCookie(cookie))}` : '';
-        const urls = [getOfficialAudioApiUrl(songId, level, cookieParam)];
+        const urls = [getOfficialAudioApiUrl(songId, level)];
         for (const source of getNeteaseMatchSources(getNeteaseMatchStrategy(level))) {
             const sourceParam = source ? `&source=${encodeURIComponent(source)}` : '';
             urls.push(apiService.buildApiUrl(`/song/url/match?id=${songId}${sourceParam}`));
         }
-        await Promise.all(urls.map(url => cacheService.invalidateJsonCache(url)));
+        await Promise.all(urls.map((url, index) => cacheService.invalidateJsonCache(url, 'auto', index ? '' : cleanCookie(cookie))));
     }
 
     function getNeteaseResolvedAudioCacheKey(songId, level = authService.neteaseQuality, cookie = authService.neteaseCookie) {
@@ -128,7 +127,7 @@ export function createResolver({
         });
     }
 
-    async function fetchNeteaseMatchAudio(songId, options = {}, ttl = 30_000, strategy = getNeteaseMatchStrategy(), level = authService.neteaseQuality) {
+    async function fetchNeteaseMatchAudio(songId, options = {}, ttl = 30_000, strategy = getNeteaseMatchStrategy(), level = authService.neteaseQuality, onFallback) {
         let skippedTrial = false;
         let fallback = null;
         const preferLossless = strategy === 'lossless' || strategy === 'hires';
@@ -156,7 +155,11 @@ export function createResolver({
             const sourceParam = source ? `&source=${encodeURIComponent(source)}` : '';
             try {
                 // This endpoint does not consume account cookies; keep its short public cache shared.
-                const matchJson = await cacheService.cachedFetchJson(apiService.buildApiUrl(`/song/url/match?id=${songId}${sourceParam}`), options, ttl);
+                const url = apiService.buildApiUrl(`/song/url/match?id=${songId}${sourceParam}`);
+                const matchJson = fallback
+                    ? await transferService.withRequestTimeout(options.signal, 5000, '等待更高音质超时', signal =>
+                        cacheService.cachedFetchJson(url, { ...options, signal }, ttl))
+                    : await cacheService.cachedFetchJson(url, options, ttl);
                 assertActive();
                 if (Number(matchJson?.code) !== 200) {
                     const apiCode = Number(matchJson?.code);
@@ -179,6 +182,7 @@ export function createResolver({
                     };
                     if (preferredSources.has(source) && inferAudioTypeFromUrl(audioUrl) !== 'flac') {
                         fallback ||= candidate;
+                        onFallback?.(fallback);
                         continue;
                     }
                     return inferAudioTypeFromUrl(audioUrl) === 'flac' ? candidate : fallback || candidate;
@@ -186,6 +190,7 @@ export function createResolver({
                 failures.push({ source: source || 'auto', kind: dataIsTrial || proxyIsTrial ? 'trial' : 'empty', status: 0, apiCode: 0 });
             } catch (e) {
                 assertActive();
+                if (fallback && e.timeout) return { ...fallback, skippedTrial };
                 if (e.name === 'AbortError') throw e;
                 const failure = describeMatchFailure(source, e);
                 failures.push(failure);
@@ -202,7 +207,15 @@ export function createResolver({
         return fallback ? { ...fallback, skippedTrial } : { audioUrl: '', proxyUrl: '', source: '', skippedTrial, error: matchError(failures, skippedTrial) };
     }
 
-    async function resolveNeteaseAudioUrl(songId, cookieParam = '', level = authService.neteaseQuality, options = {}, ttl = 30_000, strategy = getNeteaseMatchStrategy(level)) {
+    function matchedAudio(songId, match, trialOnly) {
+        const { audioUrl, proxyUrl, source, skippedTrial } = match;
+        const audioInfo = { id: Number(songId), url: audioUrl, proxyUrl,
+            type: inferAudioTypeFromUrl(audioUrl), freeTrialInfo: null };
+        return { audioInfo, audioUrl, proxyUrl, candidates: getAudioUrlCandidates(audioUrl, proxyUrl),
+            trialOnly, needsUnblock: true, usedMatch: true, matchSource: source, skippedTrial, error: null };
+    }
+
+    async function resolveNeteaseAudioUrl(songId, cookie = '', level = authService.neteaseQuality, options = {}, ttl = 30_000, strategy = getNeteaseMatchStrategy(level), onFallback) {
         const cacheKey = getNeteaseResolvedAudioCacheKey(songId, level);
         const generation = cacheGeneration;
         const now = Date.now();
@@ -218,51 +231,28 @@ export function createResolver({
         }
         if (cached) neteaseResolvedAudioCache.delete(cacheKey);
 
-        const apiUrl = getOfficialAudioApiUrl(songId, level, cookieParam);
-        const json = await cacheService.cachedFetchJson(apiUrl, options, ttl);
+        const apiUrl = getOfficialAudioApiUrl(songId, level);
+        const json = await cacheService.cachedFetchJson(apiUrl, { ...options, accountCookie: cleanCookie(cookie) }, ttl);
         if (!json || json.code !== 200) throw new Error('获取音频失败');
 
-        let audioInfo = json?.data?.[0] ? { ...json.data[0] } : null;
-        let audioUrl = audioInfo?.url ? toHttps(audioInfo.url) : '';
-        let proxyUrl = audioInfo?.proxyUrl ? toHttps(audioInfo.proxyUrl) : '';
+        const audioInfo = json?.data?.[0] ? { ...json.data[0] } : null;
+        const audioUrl = audioInfo?.url ? toHttps(audioInfo.url) : '';
         const trialOnly = isNeteaseTrialOnly(audioInfo);
-        const needsUnblock = !audioUrl || trialOnly;
-        let usedMatch = false;
-        let matchSource = '';
-        let skippedTrial = false;
-        let resolutionError = null;
-
-        if (needsUnblock) {
-            audioUrl = '';
-            proxyUrl = '';
-            const matchResult = await fetchNeteaseMatchAudio(songId, options, ttl, strategy, level);
-            skippedTrial = !!matchResult.skippedTrial;
-            resolutionError = matchResult.error || null;
-            if (matchResult.audioUrl) {
-                usedMatch = true;
-                matchSource = matchResult.source || '';
-                audioUrl = toHttps(matchResult.audioUrl);
-                proxyUrl = toHttps(matchResult.proxyUrl || '');
-                audioInfo = { id: Number(songId), url: audioUrl, proxyUrl,
-                    type: inferAudioTypeFromUrl(audioUrl), freeTrialInfo: null };
-            }
+        let result;
+        if (!audioUrl || trialOnly) {
+            const match = await fetchNeteaseMatchAudio(songId, options, ttl, strategy, level,
+                candidate => onFallback(matchedAudio(songId, candidate, trialOnly)));
+            result = match.audioUrl ? matchedAudio(songId, match, trialOnly) : {
+                audioInfo, audioUrl: '', proxyUrl: '', candidates: [], trialOnly, needsUnblock: true,
+                usedMatch: false, matchSource: '', skippedTrial: match.skippedTrial, error: match.error
+            };
+        } else {
+            result = { audioInfo, audioUrl, proxyUrl: toHttps(audioInfo.proxyUrl || ''),
+                candidates: getAudioUrlCandidates(audioInfo), trialOnly, needsUnblock: false,
+                usedMatch: false, matchSource: '', skippedTrial: false, error: null };
         }
 
-        const candidates = needsUnblock ? getAudioUrlCandidates(audioUrl, proxyUrl) : getAudioUrlCandidates(audioInfo);
-        const result = {
-            audioInfo,
-            audioUrl,
-            proxyUrl,
-            candidates,
-            trialOnly,
-            needsUnblock,
-            usedMatch,
-            matchSource,
-            skippedTrial,
-            error: resolutionError
-        };
-
-        if (candidates.length && generation === cacheGeneration && cacheKey === getNeteaseResolvedAudioCacheKey(songId, level) && !options.signal?.aborted) {
+        if (result.candidates.length && generation === cacheGeneration && cacheKey === getNeteaseResolvedAudioCacheKey(songId, level) && !options.signal?.aborted) {
             neteaseResolvedAudioCache.set(cacheKey, {
                 ts: Date.now(),
                 value: {
@@ -277,9 +267,15 @@ export function createResolver({
         return result;
     }
 
-    function resolveNeteaseAudioUrlWithTimeout(songId, cookieParam, level, options, ttl, strategy) {
-        return transferService.withRequestTimeout(options?.signal, transferService.NETEASE_URL_TIMEOUT_MS, '音频链接解析超时', signal =>
-            resolveNeteaseAudioUrl(songId, cookieParam, level, { ...options, signal }, ttl, strategy));
+    async function resolveNeteaseAudioUrlWithTimeout(songId, cookie, level, options, ttl, strategy) {
+        let fallback;
+        try {
+            return await transferService.withRequestTimeout(options?.signal, transferService.NETEASE_URL_TIMEOUT_MS, '音频链接解析超时', signal =>
+                resolveNeteaseAudioUrl(songId, cookie, level, { ...options, signal }, ttl, strategy, result => { fallback = result; }));
+        } catch (error) {
+            if (error.timeout && fallback && !options?.signal?.aborted) return fallback;
+            throw error;
+        }
     }
 
     return {

@@ -44,16 +44,16 @@ export function jsonCacheEvictions(entries, now = Date.now()) {
     });
 }
 
-function describeJsonCache(url, requestedScope = 'auto') {
+function describeJsonCache(url, requestedScope = 'auto', accountCookie = '') {
     const parsed = new URL(url, window.location.href);
-    const sensitiveValues = [];
+    const sensitiveValues = accountCookie ? [`cookie:${accountCookie}`] : [];
     const namesToDelete = [];
     parsed.searchParams.forEach((value, name) => {
         const normalized = name.toLowerCase();
         if (JSON_CACHE_SENSITIVE_PARAMS.has(normalized)) {
             sensitiveValues.push(`${normalized}:${value}`);
             namesToDelete.push(name);
-        } else if (JSON_CACHE_VOLATILE_PARAMS.has(normalized)) {
+        } else if (requestedScope !== 'none' && JSON_CACHE_VOLATILE_PARAMS.has(normalized)) {
             namesToDelete.push(name);
         }
     });
@@ -67,7 +67,8 @@ function describeJsonCache(url, requestedScope = 'auto') {
     const authScope = sensitiveValues.length ? hashCacheScope(sensitiveValues.sort().join('|')) : 'anon';
     return {
         scope,
-        key: scope === 'account' ? `json-account|${authScope}|${safeUrl}` : `json|${safeUrl}`
+        key: scope === 'none' ? `json-none|${authScope}|${safeUrl}`
+            : scope === 'account' ? `json-account|${authScope}|${safeUrl}` : `json|${safeUrl}`
     };
 }
 

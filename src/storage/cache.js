@@ -1,3 +1,4 @@
+import { accountReadOptions, accountReadUrl } from '../netease/api.js';
 import { describeJsonCache, isJsonResponseCacheable, canRevalidateJson, jsonCacheEntryBytes,
     jsonCacheTtl, jsonCacheEvictions, JSON_CACHE_LIMITS } from './cache-policy.js';
 
@@ -379,8 +380,8 @@ export function createCache({
         return subscribeJsonRequest(record, signal).finally(() => unsubscribe?.());
     }
 
-    async function invalidateJsonCache(url, requestedScope = 'auto') {
-        const cache = describeJsonCache(url, requestedScope);
+    async function invalidateJsonCache(url, requestedScope = 'auto', accountCookie = '') {
+        const cache = describeJsonCache(url, requestedScope, accountCookie);
         revalidationFailures.delete(cache.key);
         if (cache.scope === 'public') {
             deleteJsonMemoryEntry(publicJsonMemoryCache, cache.key);
@@ -409,6 +410,7 @@ export function createCache({
         const {
             useQueue = true,
             cacheScope = 'auto',
+            accountCookie = '',
             priority = 'normal',
             requestPriority = null,
             forceRefresh = false,
@@ -418,15 +420,15 @@ export function createCache({
             ...fetchOptions
         } = options;
         if (signal?.aborted) throw transferService.createAbortError();
-        const cache = describeJsonCache(url, cacheScope);
+        const cache = describeJsonCache(url, cacheScope, accountCookie);
         const now = Date.now();
-        const inFlightKey = cache.scope === 'none' ? `json-none|${url}` : cache.key;
+        const inFlightKey = cache.key;
         const preservePublic = forceRefresh
             && canRevalidateJson(url, cache.scope, { ...fetchOptions, staleWhileRevalidate });
         const pending = preservePublic ? jsonInFlight.get(inFlightKey) : null;
         if (pending && !pending.controller.signal.aborted) return joinJsonRequest(pending, signal, priority, requestPriority);
         let entry = null;
-        if (forceRefresh && !preservePublic) await invalidateJsonCache(url, cacheScope);
+        if (forceRefresh && !preservePublic) await invalidateJsonCache(url, cacheScope, accountCookie);
 
         if (!forceRefresh && cache.scope === 'public') {
             entry = publicJsonMemoryCache.get(cache.key) || null;
@@ -462,10 +464,18 @@ export function createCache({
             started: false, backgroundSignals: new Set(),
             priority: stale ? createRequestPriority('idle') : requestPriority || createRequestPriority(priority) };
         const timer = stale ? setTimeout(() => controller.abort(), REVALIDATION_TIMEOUT_MS) : null;
+        let networkTimer;
         record.promise = Promise.resolve().then(async () => {
             if (controller.signal.aborted) throw transferService.createAbortError();
             const requestOptions = { ...fetchOptions, signal: controller.signal };
-            const onRequestStart = () => { record.started = true; };
+            const requestUrl = accountCookie ? accountReadUrl(url) : url;
+            if (accountCookie) Object.assign(requestOptions, accountReadOptions(accountCookie));
+            const onRequestStart = () => {
+                record.started = true;
+                networkTimer = setTimeout(() => controller.abort(Object.assign(new Error('网络请求超时'), {
+                    name: 'TimeoutError', timeout: true
+                })), 15_000);
+            };
             const readResponse = async resp => {
                 if (!resp.ok) {
                     const error = new Error(`HTTP ${resp.status}`);
@@ -481,9 +491,10 @@ export function createCache({
                 return resp.json();
             };
             const response = useQueue || stale
-                ? qFetch(url, { ...requestOptions, requestPriority: record.priority, onRequestStart, readResponse })
-                : (onRequestStart(), transferService.awaitWithSignal(fetch(url, requestOptions), controller.signal).then(readResponse));
+                ? qFetch(requestUrl, { ...requestOptions, requestPriority: record.priority, onRequestStart, readResponse })
+                : (onRequestStart(), transferService.awaitWithSignal(fetch(requestUrl, requestOptions), controller.signal).then(readResponse));
             const data = await transferService.awaitWithSignal(response, controller.signal);
+            clearTimeout(networkTimer);
             if (controller.signal.aborted) throw transferService.createAbortError();
             if (!isJsonResponseCacheable(data, cachePredicate)) {
                 if (stale) throw new Error('Invalid cache refresh response');
@@ -512,6 +523,7 @@ export function createCache({
             throw error;
         }).finally(() => {
             clearTimeout(timer);
+            clearTimeout(networkTimer);
             record.settled = true;
             if (jsonInFlight.get(inFlightKey) === record) jsonInFlight.delete(inFlightKey);
         });

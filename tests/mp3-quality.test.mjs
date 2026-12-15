@@ -7,7 +7,7 @@ import { mp3Fixture } from './helpers/mp3.mjs';
 test('MP3 Info headers describe actual 128, 192 and 320 kbps with or without ID3', () => {
     for (const bitrate of [128, 192, 320]) for (const id3 of [0, 35]) {
         const buffer = mp3Fixture({ bitrate, id3 }), info = parseMp3StreamInfo(buffer);
-        assert.deepEqual(info, { sampleRate: 44100, channels: 2, bitrateKbps: bitrate, mode: 'CBR' });
+        assert.deepEqual(info, { sampleRate: 44100, channels: 2, bitrateKbps: bitrate, mode: 'CBR', duration: 100 * 1152 / 44100 });
         assert.equal(describeAudioQualityFromInfo({ type: 'mp3' }, '', info).label, `MP3 ${bitrate}kbps`);
         const probe = createAudioQualityProbe(buffer, 'a.mp3');
         assert.equal(describeAudioQualityFromBuffer(null, 'a.mp3', { duration: 1 }, { _qualityProbe: probe }).label, `MP3 ${bitrate}kbps`);

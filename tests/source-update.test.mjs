@@ -24,15 +24,15 @@ function partial(buffer, size) {
             'access-control-allow-origin': '*' } });
 }
 
-test('catalog planning removes retired providers and admits only proven new ones', () => {
+test('single audits retain missing providers and admits only proven new ones', () => {
     const original = orders(['retired', 'mp3']);
     const snapshot = structuredClone(original);
     const result = planSourceUpdate(['mp3', 'flac', 'unproven'], [
         ...rows('mp3', 'mp3'), ...rows('flac', 'flac'), ...rows('unproven', 'flac').slice(0, 1)
     ], original);
     assert.equal(result.status, 'ready'); assert.equal(result.changed, true);
-    assert.deepEqual(result.orders.balanced, ['mp3', 'flac', null]);
-    assert.deepEqual(result.orders.lossless, ['flac', 'mp3', null]);
+    assert.deepEqual(result.orders.balanced, ['mp3', 'flac', 'retired', null]);
+    assert.deepEqual(result.orders.lossless, ['flac', 'mp3', 'retired', null]);
     assert.deepEqual(original, snapshot);
 });
 
@@ -56,7 +56,8 @@ test('ordinary timing noise preserves the catalog while persistent multi-second 
 test('temporary failures keep existing providers rather than treating them as removed modules', () => {
     const initial = orders(['bad', 'good']);
     const result = planSourceUpdate(['bad', 'good'], [...rows('bad', 'mp3', { ok: false }), ...rows('good', 'mp3')], initial);
-    assert.deepEqual(result.orders.balanced, ['good', 'bad', null]);
+    assert.equal(result.status, 'inconclusive');
+    assert.equal(result.orders, initial);
     for (const input of [[], rows('bad', 'mp3', { ok: false }), rows('good', 'mp3').slice(0, 1)]) {
         const uncertain = planSourceUpdate(['bad', 'good'], input, initial);
         assert.equal(uncertain.status, 'inconclusive'); assert.equal(uncertain.changed, false);
@@ -80,7 +81,8 @@ function network() {
         const url = new URL(raw); calls.push({ url, options });
         assert.equal(options.headers?.Authorization, undefined);
         assert.equal(options.headers?.Cookie, undefined);
-        if (url.hostname === 'api.github.com') return json(['msls', 'newflac', 'ddyr'].map(name => ({ type: 'file', name: `${name}.js` })));
+        if (url.pathname.endsWith('/sources.yaml')) return new Response('newflac: https://test.invalid/{id}');
+        if (url.hostname === 'api.github.com') return json(['msls', 'ddyr'].map(name => ({ type: 'file', name: `${name}.js` })));
         assert.equal(options.credentials, 'omit');
         if (url.pathname === '/song/detail') return json({ songs: samples.map(sample => ({ id: sample.id, fee: 1, dt: 100000 })) });
         if (url.pathname === '/song/url/match') {
@@ -102,13 +104,13 @@ test('end-to-end audit uses the deployed API, validates small headers and report
     const result = await runSourceAudit({ apiBase: 'https://api.test', fetchImpl: f.fetchImpl,
         delayMs: 0, samples: f.samples, orders: orders(['retired', 'msls']), onProgress: row => updates.push(row) });
     assert.equal(result.status, 'ready'); assert.equal(result.changed, true);
-    assert.equal(result.rows.length, 6); assert.ok(result.rows.every(row => row.ok));
-    assert.equal(updates.length, 6);
+    assert.equal(result.rows.length, 8); assert.ok(result.rows.every(row => row.ok));
+    assert.equal(updates.length, 8);
     assert.equal(result.orders.hires[0], 'ddyr');
-    assert.deepEqual(result.orders.balanced, ['msls', 'ddyr', 'newflac', null]);
-    assert.equal(f.calls.filter(call => call.url.pathname === '/song/url/match').length, 6);
-    assert.equal(f.calls.filter(call => call.url.hostname === 'cdn.test').length, 6);
-    assert.ok(f.calls.every(call => call.url.searchParams.get('source') !== 'retired'));
+    assert.deepEqual(result.orders.balanced, ['msls', 'retired', 'ddyr', 'newflac', null]);
+    assert.equal(f.calls.filter(call => call.url.pathname === '/song/url/match').length, 8);
+    assert.equal(f.calls.filter(call => call.url.hostname === 'cdn.test').length, 8);
+    assert.ok(f.calls.some(call => call.url.searchParams.get('source') === 'retired'));
     assert.doesNotMatch(JSON.stringify(result), /synthetic-signed-secret|https:\/\/cdn/);
     assert.doesNotMatch(formatSourceReport(result), /synthetic-signed-secret|https:\/\/cdn/);
 });
@@ -135,7 +137,7 @@ test('daily sampling caps concurrent probes at two and preserves the request bud
         } finally { active--; }
     };
     const result = await runSourceAudit({ apiBase: 'https://api.test', fetchImpl, delayMs: 0,
-        concurrency: 2, samples: f.samples });
+        concurrency: 2, samples: f.samples, orders: orders(['msls', 'ddyr']) });
     assert.equal(result.status, 'ready'); assert.equal(matches, 6);
     assert.equal(peak, 2); assert.equal(active, 0);
     assert.equal(f.calls.filter(call => call.url.pathname === '/song/detail').length, 1);
@@ -169,7 +171,7 @@ test('invalid sample metadata or oversized directories fail before source probes
         const f = network(); let matches = 0;
         const fetchImpl = (raw, options) => {
             const url = new URL(raw);
-            if (mode === 'directory' && url.hostname === 'api.github.com') return json(Array.from({ length: 13 }, (_, i) => ({ type: 'file', name: `source${i}.js` })));
+            if (mode === 'directory' && url.pathname.endsWith('/modules')) return json(Array.from({ length: 13 }, (_, i) => ({ type: 'file', name: `source${i}.js` })));
             if (mode === 'samples' && url.pathname === '/song/detail') return json({ songs: [] });
             if (url.pathname === '/song/url/match') matches++;
             return f.fetchImpl(raw, options);

@@ -31,7 +31,6 @@ jobs:
       - run: npm ci
       - name: Sample public audio sources
         id: sources
-        continue-on-error: true
         run: npm run sources:audit -- --daily
         env:
           SOURCE_CHECK_API_URL: ${{ vars.SOURCE_CHECK_API_URL || vars.API_BASE_URL }}
@@ -49,7 +48,7 @@ jobs:
 
   summarize:
     needs: sample
-    if: needs.sample.result == 'success' && needs.sample.outputs.weekly == 'true'
+    if: ${{ !cancelled() && needs.sample.outputs.weekly == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

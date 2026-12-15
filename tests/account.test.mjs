@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createAuth, VIP_REFRESH_INTERVAL_MS } from '../src/netease/account.js';
+import { accountUrl } from '../src/netease/api.js';
 import { LOGIN_TIMEOUT_MS } from '../src/netease/login.js';
 import { createHost } from './helpers/host.mjs';
 
@@ -51,6 +52,15 @@ function fixture(t, cookie = 'MUSIC_U=synthetic') {
     return { auth, host, dom, playback, elements, requests, mutations, timers, expire, state, resolverResets, prefetchResets,
         on: (path, handler) => handlers.set(path, handler) };
 }
+
+test('account requests issued within the same millisecond use different backend cache keys', () => {
+    const keys = Array.from({ length: 3 }, () => new URL(accountUrl('/login/status?check=1', 123), 'https://api.test'));
+    assert.equal(new Set(keys.map(url => url.searchParams.get('accountNonce'))).size, 3);
+    for (const url of keys) {
+        assert.equal(url.searchParams.get('timestamp'), '123');
+        assert.equal(url.searchParams.get('check'), '1');
+    }
+});
 
 test('restored identity is usable before VIP replies and never cancels audio loading', async t => {
     const f = fixture(t); f.on('/vip/info', () => new Promise(() => {}));
@@ -111,6 +121,22 @@ test('playlist identity waits share the initial login request and do not wait fo
     assert.equal(await f.auth.waitForLoginStatus(), true);
     assert.equal(f.requests.filter(request => request.path === '/login/status').length, 1);
     assert.equal(f.requests.filter(request => request.path === '/vip/info').length, 1);
+});
+
+test('temporary identity outage recovers after cooldown with one shared request', async t => {
+    const f = fixture(t);
+    f.on('/login/status', () => new Response('offline', { status: 503 }));
+    f.auth.initialize(); await flush();
+    f.state.now += 29999;
+    assert.equal(await f.auth.waitForLoginStatus(), false);
+    assert.equal(f.requests.length, 1);
+    f.on('/login/status', () => response({ data: { code: 200, profile: { userId: 123 } } }));
+    f.state.now++;
+    const p = f.auth.waitForLoginStatus();
+    assert.equal(p, f.auth.waitForLoginStatus());
+    assert.equal(await p, true);
+    assert.equal(f.requests.filter(r => r.path === '/login/status').length, 2);
+    assert.equal(f.state.playlistRefreshes, 1);
 });
 
 test('failed identity checks are reused without silently requesting a guest list or retrying', async t => {

@@ -1,3 +1,5 @@
+import { readPreference, savePreference } from '../storage/preferences.js';
+import { accountPostOptions, accountUrl } from './api.js';
 import { cleanCookie, toHttps } from '../shared/text.js';
 import { MUSIC_ROUTE_PREFIX, parseMusicRoute } from './routes.js';
 import { createLoginPage, LOGIN_TIMEOUT_MS } from './login.js';
@@ -27,7 +29,7 @@ export function createAuth({
     // ========== 网易云登录系统 ==========
     let neteaseUser = null;
 
-    let storedNeteaseCookie = localStorage.getItem('netease_cookie') || '';
+    let storedNeteaseCookie = readPreference('netease_cookie') || '';
     let neteaseCookie = cleanCookie(storedNeteaseCookie);
 
     // 0=普通 1=VIP 2=SVIP 3=音乐包，null=尚未确认
@@ -41,7 +43,8 @@ export function createAuth({
     let vipExpiryTimer = null;
 
     // 当前播放音质，默认极高。
-    let neteaseQuality = localStorage.getItem('netease_quality') || 'exhigh';
+    let selectedQuality = null;
+    let neteaseQuality = readPreference('netease_quality') || 'exhigh';
 
     let authGeneration = 0;
     let loginStatusRequest = null;
@@ -49,7 +52,7 @@ export function createAuth({
     let loginStatus = neteaseCookie ? 'pending' : 'guest';
 
     const accountAbortControllers = new Set();
-    let accountRequestSequence = 0;
+    let retryLoginAt = 0;
     const loginPage = createLoginPage({
         api: apiService, browser: browserService, dom: domService, publicProfile: publicProfileService,
         captureAuthSnapshot, isAuthSnapshotCurrent, commitLogin
@@ -105,22 +108,6 @@ export function createAuth({
         return snapshot && snapshot.generation === authGeneration && snapshot.cookie === neteaseCookie;
     }
 
-    async function accountFetch(url, options = {}) {
-        const controller = new AbortController();
-        const externalSignal = options.signal;
-        const abortFromExternal = () => controller.abort();
-        if (externalSignal) {
-            if (externalSignal.aborted) controller.abort();
-            else externalSignal.addEventListener('abort', abortFromExternal, { once: true });
-        }
-        accountAbortControllers.add(controller);
-        try {
-            return await fetch(url, { ...options, signal: controller.signal });
-        } finally {
-            accountAbortControllers.delete(controller);
-            if (externalSignal) externalSignal.removeEventListener('abort', abortFromExternal);
-        }
-    }
 
     async function accountPost(path, data) {
         const controller = new AbortController();
@@ -136,10 +123,8 @@ export function createAuth({
         accountAbortControllers.add(controller);
         try {
             return await Promise.race([stopped, (async () => {
-                const response = await fetch(apiService.buildApiUrl(`${path}?timestamp=${Date.now()}&accountNonce=${++accountRequestSequence}`), {
-                    method: 'POST', cache: 'no-store', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data), signal: controller.signal
-                });
+                const response = await fetch(apiService.buildApiUrl(accountUrl(path)),
+                    { ...accountPostOptions(data), signal: controller.signal });
                 if (!response.ok && response.status !== 301) throw new Error(`HTTP ${response.status}`);
                 const json = await response.json();
                 if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { apiCode: Number(json.data?.code ?? json.code) });
@@ -220,8 +205,7 @@ export function createAuth({
         neteaseUser = profile;
         loginStatusConfirmed = true;
         loginStatus = 'authenticated';
-        try { localStorage.setItem('netease_cookie', neteaseCookie); }
-        catch (_) { debugService.log('登录状态无法保存，关闭网页后需重新登录', 'warn'); }
+        if (!savePreference('netease_cookie', neteaseCookie)) debugService.log('登录状态无法保存，关闭网页后需重新登录', 'warn');
         const snapshot = captureAuthSnapshot();
         void refreshVipInfo({ force: true });
         void onlinePlaylistService.refreshQueueSource();
@@ -231,10 +215,15 @@ export function createAuth({
     // 检查登录状态
     function waitForLoginStatus() {
         if (loginStatusRequest) return loginStatusRequest;
-        if (loginStatusConfirmed !== null) return Promise.resolve(loginStatusConfirmed);
+        const recovering = loginStatus === 'unavailable';
+        if (loginStatusConfirmed !== null && (!recovering || Date.now() < retryLoginAt)) return Promise.resolve(loginStatusConfirmed);
         const snapshot = captureAuthSnapshot();
         const promise = checkLoginStatus().then(valid => {
-            if (isAuthSnapshotCurrent(snapshot)) loginStatusConfirmed = valid;
+            if (isAuthSnapshotCurrent(snapshot)) {
+                loginStatusConfirmed = valid;
+                if (loginStatus === 'unavailable') retryLoginAt = Date.now() + 30_000;
+                if (recovering && valid) void onlinePlaylistService.refreshQueueSource();
+            }
             return valid;
         }).finally(() => {
             if (loginStatusRequest === promise) loginStatusRequest = null;
@@ -293,9 +282,9 @@ export function createAuth({
             membership = parsed;
             membershipClockOffset = parsed.serverNow === null ? 0 : parsed.serverNow - Date.now();
             updateMembershipStatus();
-            neteaseQuality = localStorage.getItem('netease_quality') || (neteaseVipType > 0 ? 'lossless' : 'exhigh');
+            neteaseQuality = selectedQuality || readPreference('netease_quality') || (neteaseVipType > 0 ? 'lossless' : 'exhigh');
             domService.qualitySelect.value = neteaseQuality;
-            localStorage.setItem('netease_quality', neteaseQuality);
+            savePreference('netease_quality', neteaseQuality);
             return true;
         } catch (e) {
             if (isAuthSnapshotCurrent(snapshot)) {
@@ -351,7 +340,7 @@ export function createAuth({
         neteaseUser = null;
         neteaseVipType = 0;
         vipInfoPending = false;
-        localStorage.removeItem('netease_cookie');
+        if (!savePreference('netease_cookie', null)) debugService.log('无法清除本地登录凭据，请检查浏览器存储权限', 'warn');
         await cacheService.purgeSensitiveIdbCache();
         updateUserUI();
         contentService.clearMusicImages(document.getElementById('mylist-content'));
@@ -381,31 +370,30 @@ export function createAuth({
         get accountAbortControllers() { return accountAbortControllers; },
         captureAuthSnapshot,
         isAuthSnapshotCurrent,
-        accountFetch,
         initialize() {
             if (initialized) return;
             initialized = true;
             if (storedNeteaseCookie !== neteaseCookie) {
-                try {
-                    if (neteaseCookie) localStorage.setItem('netease_cookie', neteaseCookie);
-                    else localStorage.removeItem('netease_cookie');
-                } catch (_) { debugService.log('登录凭据已规范化，但无法保存到本地', 'warn'); }
+                if (!savePreference('netease_cookie', neteaseCookie || null)) debugService.log('登录凭据已规范化，但无法保存到本地', 'warn');
             }
             storedNeteaseCookie = '';
             loginPage.initialize();
             domService.qualitySelect.value = neteaseQuality;
             const onForeground = () => {
                 if (document.hidden) clearVipExpiryTimer();
+                else if (loginStatus === 'unavailable') void waitForLoginStatus();
                 else void refreshVipInfo();
             };
             document.addEventListener('visibilitychange', onForeground);
             window.addEventListener('focus', onForeground);
+            window.addEventListener('online', onForeground);
 
             domService.qualitySelect.onchange = () => {
                 neteaseQuality = domService.qualitySelect.value;
                 prefetchService.cancelNextPreload();
                 resolverService.clearNeteaseResolvedAudioCache();
-                localStorage.setItem('netease_quality', neteaseQuality);
+                selectedQuality = neteaseQuality;
+                savePreference('netease_quality', neteaseQuality);
                 debugService.log(`音质设置: ${domService.qualitySelect.options[domService.qualitySelect.selectedIndex].text}`);
             };
 

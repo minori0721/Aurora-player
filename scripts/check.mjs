@@ -32,7 +32,7 @@ export async function checkSource() {
     for (const file of files) {
         const code = await fs.readFile(file, 'utf8');
         const classicVendor = file.includes(`${path.sep}vendor${path.sep}`) && file.endsWith('.js');
-        if (classicVendor || file.endsWith(`${path.sep}preferences.js`)) {
+        if (classicVendor || file === path.join(ROOT, 'src/ui/preferences.js')) {
             new vm.Script(code, { filename: file });
             continue;
         }

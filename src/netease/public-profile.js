@@ -1,3 +1,4 @@
+import { readPreference, savePreference } from '../storage/preferences.js';
 import { escapeHtml } from '../shared/text.js';
 import { coverImageUrl } from '../shared/cover-url.js';
 import { positiveMusicInteger } from './routes.js';
@@ -37,11 +38,11 @@ export function normalizePublicProfile(value) {
 
 export function createPublicProfile({
     api, auth, browser, content, myPlaylists, transfer
-} = {}, { document: doc = document, storage = localStorage, now = () => Date.now() } = {}) {
+} = {}, { document: doc = document, storage, now = () => Date.now() } = {}) {
     const node = id => doc.getElementById(id);
     const cache = new Map();
     let remembered = null, selected = null, pendingSelection = null, search = null, initialized = false;
-    try { remembered = normalizePublicProfile(JSON.parse(storage.getItem(STORAGE_KEY))); } catch (_) {}
+    try { remembered = normalizePublicProfile(JSON.parse(readPreference(STORAGE_KEY, storage))); } catch (_) {}
 
     async function request(path, params, signal, valid) {
         const query = new URLSearchParams({ ...params, cookie: GUEST_PLAYLIST_COOKIE, noCookie: 'true' });
@@ -61,12 +62,9 @@ export function createPublicProfile({
     }
 
     function remember(profile) {
-        try {
-            if (profile) storage.setItem(STORAGE_KEY, JSON.stringify(profile));
-            else storage.removeItem(STORAGE_KEY);
-            remembered = profile;
-            return true;
-        } catch (_) { return false; }
+        if (!savePreference(STORAGE_KEY, profile ? JSON.stringify(profile) : null, storage)) return false;
+        remembered = profile;
+        return true;
     }
 
     function status(message = '', error = false) {

@@ -1,4 +1,4 @@
-import { cleanCookie, toHttps } from '../shared/text.js';
+import { toHttps } from '../shared/text.js';
 import { positiveMusicInteger } from './routes.js';
 import { normalizeMusicSong } from './models.js';
 import { GUEST_PLAYLIST_COOKIE, normalizePlaylistReader, normalizePlaylistPrivacy, planPlaylistSync } from './playlist-access.js';
@@ -178,11 +178,12 @@ export function createPlaylistSync({
             reader = valid ? normalizePlaylistReader(auth.neteaseUser?.userId) : null;
             return reader;
         }, () => { reader = null; return null; });
-        const cookieParam = () => `&cookie=${encodeURIComponent(guest ? GUEST_PLAYLIST_COOKIE : cleanCookie(cookie))}&noCookie=true`;
+        const cookieParam = () => guest ? `&cookie=${encodeURIComponent(GUEST_PLAYLIST_COOKIE)}&noCookie=true` : '&noCookie=true';
         const current = () => request === controller && !controller.signal.aborted && binding === owner
             && generation === auth.authGeneration && cookie === auth.neteaseCookie && bound();
         const read = (path, options = {}) => transfer.withRequestTimeout(controller.signal, 15_000, '后台歌单检查超时', signal =>
-            cache.cachedFetchJson(api.buildApiUrl(path), { ...options, signal, credentials: 'omit', priority: 'idle', cacheScope: 'none' }));
+            cache.cachedFetchJson(api.buildApiUrl(path), { ...options, signal, accountCookie: guest ? '' : cookie,
+                credentials: 'omit', priority: 'idle', cacheScope: 'none' }));
         const readPlaylist = () => read(`/playlist/detail?id=${owner.source.id}&s=0${cookieParam()}&timestamp=${Date.now()}`, { cache: 'no-store' });
         try {
             if (owner.source.privacy === 10) {

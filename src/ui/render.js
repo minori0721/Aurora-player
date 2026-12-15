@@ -13,6 +13,7 @@ export function createRender({
     backgroundWorkerSource
 } = {}) {
     let particles = [];
+    let lastSnowFrame = null;
 
     const colorThief = new ColorThief();
 
@@ -53,7 +54,9 @@ export function createRender({
     let canvasNeedsClear = true;
 
     function visualEffectIsActive() {
-        return !document.hidden && !reducedMotionMedia.matches && domService.el.effectSel.value !== 'none';
+        const effect = domService.el.effectSel.value;
+        return !document.hidden && !reducedMotionMedia.matches && effect !== 'none'
+            && (playbackService.playbackState.isPlaying || effect === 'snow');
     }
 
     function syncVisualCanvasSize() {
@@ -90,6 +93,14 @@ export function createRender({
             clearTimeout(renderTimerId); renderTimerId = 0;
         }
         if (renderFrameId || renderTimerId) return;
+        if (!force && !playbackService.playbackState.isPlaying && domService.el.effectSel.value === 'snow'
+            && !reducedMotionMedia.matches) {
+            renderTimerId = setTimeout(() => {
+                renderTimerId = 0;
+                if (!document.hidden) renderFrameId = requestAnimationFrame(renderFrame);
+            }, 50);
+            return;
+        }
         if (visualEffectIsActive() || lastBasicRenderAt === 0 || !playbackService.playbackState.isPlaying) {
             renderFrameId = requestAnimationFrame(renderFrame);
             return;
@@ -122,7 +133,8 @@ export function createRender({
         } else if (playbackService.playbackState.isPlaying && nextLyricDelay() === 0) {
             lyricsService.refreshLyricHighlightAndCenter();
         }
-        if (effectActive) renderVisuals();
+        if (effectActive) renderVisuals(timestamp);
+        if (!effectActive || domService.el.effectSel.value !== 'snow') lastSnowFrame = null;
         if (playbackService.playbackState.isPlaying || effectActive) scheduleRender();
     }
 
@@ -198,8 +210,7 @@ export function createRender({
 
     let freqData = null;
 
-    function renderVisuals() {
-        syncVisualCanvasSize();
+    function renderVisuals(timestamp) {
         const mode = domService.el.effectSel.value;
         const w = domService.el.canvas.width, h = domService.el.canvas.height;
         if (mode === 'none' || reducedMotionMedia.matches || document.hidden) {
@@ -219,8 +230,11 @@ export function createRender({
 
         if(mode==='bars') { const bw=(w/data.length)*2.5; let x=0; for(let i=0;i<data.length;i++){ const H=data[i]*1.5; canvasCtx.fillStyle=`rgba(255,255,255,0.3)`; canvasCtx.fillRect(x,h-H/2,bw,H/2); x+=bw+1; } }
         else if(mode==='snow') {
+            const step = lastSnowFrame === null ? 1 : Math.min(4, (timestamp - lastSnowFrame) * 0.06);
+            lastSnowFrame = timestamp;
             // 自适应雪花数量并保持左右均匀分布
             const maxParticles = Math.max(60, Math.floor(w / 8));
+            if (particles.length > maxParticles) particles.length = maxParticles;
             while (particles.length < maxParticles) {
                 particles.push({ x: Math.random() * w, y: Math.random() * -h, r: Math.random() * 3 + 1, s: Math.random() * 2 + 0.5 });
             }
@@ -229,9 +243,9 @@ export function createRender({
             for (let i = 0; i < particles.length; i++) {
                 const p = particles[i];
                 // 垂直移动，受低频影响但幅度较小
-                p.y += p.s * (1 + (bass / 256) * 0.8);
+                p.y += p.s * (1 + (bass / 256) * 0.8) * step;
                 // 温和水平漂移并加随机抖动，避免偏向一侧
-                p.x += Math.sin(p.y * 0.01) * 0.5 + (Math.random() - 0.5) * 0.3;
+                p.x += Math.sin(p.y * 0.01) * 0.5 * step + (Math.random() - 0.5) * 0.3 * Math.sqrt(step);
                 // 越界处理：从顶部随机X重置，保持整体均匀
                 if (p.y > h) {
                     p.y = -Math.random() * 20;
@@ -283,6 +297,7 @@ export function createRender({
                 syncBackground();
                 syncVisualCanvasSize();
                 if (document.hidden) {
+                    lastSnowFrame = null;
                     if (renderFrameId) cancelAnimationFrame(renderFrameId);
                     if (renderTimerId) clearTimeout(renderTimerId);
                     renderFrameId = 0;

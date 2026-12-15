@@ -586,18 +586,23 @@ export function createSongActions({ api, auth, cache, myPlaylists, debug } = {})
     function initialize() {
         if (initialized) return;
         initialized = true;
-        document.addEventListener('click', event => {
+        document.addEventListener('click', async event => {
             const button = event.target.closest?.('#track-like, #track-collect, [data-song-like], [data-song-collect]');
             if (!button) return;
             // Capture phase prevents row play handlers and document-level browser dismissal.
             event.preventDefault();
             event.stopImmediatePropagation();
-            const ctx = context();
             const isLike = button.id === 'track-like' || button.dataset.songLike !== undefined;
             const song = button.id === 'track-like' || button.id === 'track-collect' ? current
                 : songInfo({ id: button.dataset.songLike ?? button.dataset.songCollect, name: button.dataset.songTitle });
             if (!song || button.disabled || button.getAttribute('aria-busy') === 'true') return;
-            if (!signedIn(ctx)) {
+            if (auth.loginStatus === 'unavailable') {
+                const snapshot = auth.captureAuthSnapshot();
+                await auth.waitForLoginStatus();
+                if (!auth.isAuthSnapshotCurrent(snapshot) || !button.isConnected ||
+                    ((button.id === 'track-like' || button.id === 'track-collect') && song.id !== current?.id)) return;
+            }
+            if (!signedIn(context())) {
                 status();
                 auth.showLogin?.();
                 return;

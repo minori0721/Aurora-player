@@ -55,7 +55,7 @@ test('daily observations feed Monday aggregation before a narrowly scoped source
     assert.doesNotMatch(text, /pull_request_target:|\n  push:|write-all|auto-merge/);
     const sample = text.slice(text.indexOf('\n  sample:'), text.indexOf('\n  summarize:'));
     assert.match(sample, /npm run sources:audit -- --daily/);
-    assert.match(sample, /continue-on-error: true/);
+    assert.doesNotMatch(sample, /continue-on-error: true/);
     assert.match(sample, /timeout-minutes: 15/);
     assert.match(sample, /name: match-sources-daily/);
     assert.match(sample, /retention-days: 30/);

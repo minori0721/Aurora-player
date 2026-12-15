@@ -114,6 +114,20 @@ test('production build is deterministic and environment injection is public/allo
     assert.equal(checkHtml(tricky.html, tricky.version), 5);
 });
 
+test('unavailable storage leaves local playback usable and rejects oversize files before reading', async () => {
+    const blocked = () => { throw new Error('storage blocked'); };
+    const f = boot({ localStorage: { getItem: blocked, setItem: blocked, removeItem: blocked } });
+    await settle();
+    let reads = 0;
+    importFiles(f, [{ ...localFile('large.wav', async () => { reads++; }), size: 130 * 1048576 }]);
+    await settle();
+    assert.equal(reads, 0);
+    assert.match(f.elements.get('lyrics-content').innerHTML, /MiB/);
+    importFiles(f, [localFile('small.flac')]);
+    await settle();
+    assert.equal(f.audio.decodeCalls.length, 1);
+});
+
 test('full compiled application boots in a mock host without runtime globals or network', async () => {
     const { host, elements, requests, frames } = createHost(built.html);
     const context = vm.createContext(host);

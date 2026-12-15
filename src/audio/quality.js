@@ -62,7 +62,8 @@ function parseFlacStreamInfoFromBuffer(buffer) {
                 const channels = ((byte12 & 0x0E) >> 1) + 1;
                 const bitsPerSample = (((byte12 & 0x01) << 4) | (byte13 >> 4)) + 1;
                 if (!sampleRate || bitsPerSample < 4) return null;
-                return { sampleRate, channels, bitsPerSample };
+                const samples = (byte13 & 15) * 4294967296 + view.getUint32(offset + 14);
+                return { sampleRate, channels, bitsPerSample, ...(samples ? { duration: samples / sampleRate } : {}) };
             }
             offset += len;
             if (isLast) break;
@@ -76,7 +77,7 @@ function parseWavStreamInfoFromBuffer(buffer) {
         if (!buffer || buffer.byteLength < 44) return null;
         const view = new DataView(buffer);
         if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) return null; // RIFF/WAVE
-        let offset = 12;
+        let offset = 12, info, bytesPerSecond;
         let loopLimit = 0;
         while (offset + 8 <= view.byteLength && loopLimit < 100) {
             loopLimit++;
@@ -87,10 +88,15 @@ function parseWavStreamInfoFromBuffer(buffer) {
                 const channels = view.getUint16(offset + 2, true);
                 const sampleRate = view.getUint32(offset + 4, true);
                 const bitsPerSample = view.getUint16(offset + 14, true);
-                return { sampleRate, channels, bitsPerSample };
+                info = { sampleRate, channels, bitsPerSample };
+                const format = view.getUint16(offset, true);
+                if (format === 1 || format === 3) bytesPerSecond = sampleRate * channels * Math.ceil(bitsPerSample / 8);
+            } else if (chunkId === 0x64617461 && bytesPerSecond && chunkLen && offset + chunkLen <= view.byteLength) {
+                return { ...info, duration: chunkLen / bytesPerSecond };
             }
             offset += chunkLen + (chunkLen % 2);
         }
+        return info || null;
     } catch (_) {}
     return null;
 }

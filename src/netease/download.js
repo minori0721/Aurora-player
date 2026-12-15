@@ -1,4 +1,3 @@
-import { cleanCookie } from '../shared/text.js';
 import { formatSampleRate, inferAudioTypeFromUrl, parseFlacStreamInfoFromBuffer } from '../audio/quality.js';
 import { readMp3StreamInfo } from '../audio/mp3.js';
 import { getNeteaseSongArtists } from '../lyrics/matching.js';
@@ -125,7 +124,7 @@ export function createDownload({
                 domService.downloadListEl.hidden = false;
                 if (domService.downloadDestination) domService.downloadDestination.hidden = false;
                 domService.downloadListEl.innerHTML = '';
-                const cookieParam = authService.neteaseCookie ? `&cookie=${encodeURIComponent(cleanCookie(authService.neteaseCookie))}` : '';
+                const accountCookie = authService.neteaseCookie;
                 cancelDownloadProbes();
                 const probeController = new AbortController();
                 downloadProbeController = probeController;
@@ -156,8 +155,8 @@ export function createDownload({
                 };
                 let qualityDetailPromise;
                 const getQualityDetail = () => qualityDetailPromise ||= cacheService.cachedFetchJson(
-                    apiService.buildApiUrl(`/song/music/detail?id=${songId}${cookieParam}`),
-                    probeOptions,
+                    apiService.buildApiUrl(`/song/music/detail?id=${songId}`),
+                    { ...probeOptions, accountCookie },
                     300_000
                 ).catch(error => {
                     if (error?.name !== 'AbortError') debugService.log(`歌曲音质详情读取失败: ${error?.message || error}`, 'warn');
@@ -192,7 +191,7 @@ export function createDownload({
 
                             // 1. 优先尝试官方客户端下载接口；如果只有试听或没有链接，再交给 match 兜底。
                             try {
-                                const downloadJson = await cacheService.cachedFetchJson(apiService.buildApiUrl(`/song/download/url/v1?id=${songId}&level=${level}${cookieParam}`), probeOptions, 30_000);
+                                const downloadJson = await cacheService.cachedFetchJson(apiService.buildApiUrl(`/song/download/url/v1?id=${songId}&level=${level}`), { ...probeOptions, accountCookie }, 30_000);
                                 if (!probeIsCurrent()) return;
                                 if (downloadJson?.data?.url && !resolverService.isNeteaseTrialOnly(downloadJson.data)) {
                                     data = downloadJson.data;

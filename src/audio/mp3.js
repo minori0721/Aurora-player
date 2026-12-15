@@ -50,6 +50,7 @@ export function parseMp3StreamInfo(buffer) {
             let cursor = tag + 8, frames = 0, size = 0;
             if (flags & 1) { if (cursor + 4 > bytes.length) return null; frames = view.getUint32(cursor); cursor += 4; }
             if (flags & 2) { if (cursor + 4 > bytes.length) return null; size = view.getUint32(cursor); }
+            if (frames) info.duration = frames * first.samples / first.sampleRate;
             if (ascii(tag, 'Info') && first.bitrateKbps === second.bitrateKbps) {
                 return { ...info, bitrateKbps: first.bitrateKbps, mode: 'CBR' };
             }
@@ -57,7 +58,9 @@ export function parseMp3StreamInfo(buffer) {
         }
         const vbri = offset + 36;
         if (ascii(vbri, 'VBRI') && vbri + 18 <= bytes.length) {
-            return { ...info, bitrateKbps: average(view.getUint32(vbri + 14), view.getUint32(vbri + 10)), mode: 'VBR' };
+            const frames = view.getUint32(vbri + 14);
+            if (frames) info.duration = frames * first.samples / first.sampleRate;
+            return { ...info, bitrateKbps: average(frames, view.getUint32(vbri + 10)), mode: 'VBR' };
         }
         // Equal initial frames alone do not establish a constant bitrate for the entire file.
         return first.bitrateKbps !== second.bitrateKbps ? { ...info, bitrateKbps: null, mode: 'VBR' } : null;

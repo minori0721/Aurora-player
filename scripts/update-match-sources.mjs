@@ -119,13 +119,7 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
         const flac = parseFlacStreamInfoFromBuffer(header);
         let duration = 0;
         if (flac) {
-            const bytes = new Uint8Array(header);
-            const offset = bytes.findIndex((byte, index) => byte === 102 && bytes[index + 1] === 76
-                && bytes[index + 2] === 97 && bytes[index + 3] === 67) + 8;
-            if (offset >= 8 && offset + 18 <= bytes.length) {
-                const samples = (bytes[offset + 13] & 15) * 4294967296 + new DataView(header).getUint32(offset + 14);
-                duration = samples / flac.sampleRate;
-            }
+            duration = flac.duration || 0;
             Object.assign(result, { format: 'flac', sampleRate: flac.sampleRate, bits: flac.bitsPerSample });
         } else {
             const mp3 = await readMp3StreamInfo(read, { header, totalBytes: size });
@@ -146,6 +140,8 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
     return result;
 }
 
+export const highPrecision = row => row.format === 'flac' && (row.bits > 16 || row.sampleRate > 48000);
+
 export function summarizeSources(available, rows) {
     return available.map(source => {
         const attempts = rows.filter(row => row.source === source);
@@ -155,17 +151,21 @@ export function summarizeSources(available, rows) {
         return { source, attempts: attempts.length, successes: successes.length,
             mp3: successes.filter(row => row.format === 'mp3').length,
             flac: successes.filter(row => row.format === 'flac').length,
-            hires: successes.filter(row => row.format === 'flac' && (row.bits > 16 || row.sampleRate > 48000)).length,
+            hires: successes.filter(highPrecision).length,
             medianMs, slow: successes.length >= 2 && medianMs >= 5000 };
     });
 }
 
 export function planSourceUpdate(available, rows, orders = MATCH_SOURCE_ORDERS) {
+    // A single audit has no historical evidence to retire an existing provider.
+    available = [...new Set([...available, ...Object.values(orders).flat().filter(Boolean)])];
     const metrics = summarizeSources(available, rows);
     if (!metrics.some(item => item.successes >= 2)) return { status: 'inconclusive', changed: false, orders, metrics };
     const configured = new Set(Object.values(orders).flat().filter(Boolean));
     const accepted = metrics.filter(item => configured.has(item.source) || item.successes >= 2);
-    if (accepted.length < 2) return { status: 'inconclusive', changed: false, orders, metrics };
+    if (accepted.filter(item => item.successes > 0).length < 2) {
+        return { status: 'inconclusive', reason: 'INSUFFICIENT_SOURCES', changed: false, orders, metrics };
+    }
     const next = {};
     for (const profile of PROFILES) {
         const previous = orders[profile].filter(Boolean);
@@ -201,8 +201,9 @@ export async function runSourceAudit({ apiBase = DEFAULT_CONFIG.API_BASE_URL, fe
     const base = publicUrl(apiBase);
     origin = publicUrl(origin).origin;
     if (base.search || base.hash) throw fail('INVALID_API_BASE');
-    const directory = await checkMatchSources(fetchImpl);
-    if (!directory.available.length || directory.available.length > MAX_SOURCES) throw fail('SOURCE_COUNT_LIMIT');
+    const upstream = await checkMatchSources(fetchImpl, orders);
+    const directory = { ...upstream, tested: [...new Set([...upstream.available, ...upstream.missing])] };
+    if (!directory.tested.length || directory.tested.length > MAX_SOURCES) throw fail('SOURCE_COUNT_LIMIT');
     const detail = await apiJson(fetchImpl, base.href, '/song/detail', { ids: samples.map(sample => sample.id).join(',') });
     const verified = samples.flatMap(sample => {
         const song = detail.songs?.find(song => song.id === sample.id);
@@ -210,7 +211,7 @@ export async function runSourceAudit({ apiBase = DEFAULT_CONFIG.API_BASE_URL, fe
     });
     if (verified.length < 2) throw fail('INSUFFICIENT_VIP_SAMPLES');
     const rows = [];
-    const tasks = verified.flatMap(sample => directory.available.map(source => ({ source, sample })));
+    const tasks = verified.flatMap(sample => directory.tested.map(source => ({ source, sample })));
     let cursor = 0, stopped = null;
     await Promise.all(Array.from({ length: concurrency }, async () => {
         while (!stopped && cursor < tasks.length) {
@@ -225,9 +226,9 @@ export async function runSourceAudit({ apiBase = DEFAULT_CONFIG.API_BASE_URL, fe
         }
     }));
     if (stopped) return { status: 'inconclusive', reason: stopped,
-        changed: false, orders, rows, metrics: summarizeSources(directory.available, rows), directory,
+        changed: false, orders, rows, metrics: summarizeSources(directory.tested, rows), directory,
         samples: verified.map(({ id, name }) => ({ id, name })), apiHost: base.hostname, origin };
-    return { ...planSourceUpdate(directory.available, rows, orders), directory, rows,
+    return { ...planSourceUpdate(directory.tested, rows, orders), directory, rows,
         samples: verified.map(({ id, name }) => ({ id, name })), apiHost: base.hostname, origin };
 }
 
@@ -237,7 +238,7 @@ export function formatSourceReport(result, { daily = false } = {}) {
     if (result.origin) lines.push(`跨域来源：${result.origin}`, '');
     lines.push('| 来源 | 可读且长度匹配 | MP3 | FLAC | 高精度 FLAC | 耗时中位数 |', '| --- | ---: | ---: | ---: | ---: | ---: |');
     for (const item of result.metrics || []) lines.push(`| ${item.source} | ${item.successes}/${item.attempts} | ${item.mp3} | ${item.flac} | ${item.hires} | ${item.medianMs === null ? '-' : `${item.medianMs}ms`} |`);
-    if (result.directory?.missing.length) lines.push('', `上游已移除：${result.directory.missing.join('、')}`);
+    if (result.directory?.missing.length) lines.push('', `上游目录缺少，继续检测：${result.directory.missing.join('、')}`);
     if (result.samples) lines.push('', `样本：${result.samples.map(sample => `${sample.name}（${sample.id}）`).join('、')}`);
     if (!daily && result.status === 'ready') {
         lines.push('', '### 建议顺序', '');

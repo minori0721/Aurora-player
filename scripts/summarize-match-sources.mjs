@@ -23,27 +23,33 @@ export async function collectSourceHistory({ repository, branch, runId, director
     executeImpl = execute, readImpl = readSourceSnapshot, onWarning = () => {} }) {
     if (!/^[a-z0-9][a-z0-9-]*\/[a-z0-9_][a-z0-9_.-]*$/i.test(repository) || typeof branch !== 'string' || !branch
         || !/^\d+$/.test(String(runId))) throw new Error('INVALID_RUN_CONTEXT');
-    const since = new Date(Date.parse(sourceDay(now)) - 7 * DAY).toISOString();
+    const since = new Date(Date.parse(sourceDay(now)) - 30 * DAY).toISOString();
     const run = args => executeImpl('gh', args, { timeout: 30000, maxBuffer: 1024 * 1024 });
     const response = await run(['api', '--method', 'GET', `repos/${repository}/actions/workflows/match-sources.yml/runs`,
-        '-f', `branch=${branch}`, '-f', 'per_page=50', '-f', `created=>=${since}`]);
+        '-f', `branch=${branch}`, '-f', 'per_page=100', '-f', `created=>=${since}`,
+        '--jq', '{workflow_runs: [.workflow_runs[] | {id, head_branch, head_repository: {full_name: .head_repository.full_name}, status, event, created_at}]}']);
     const runs = JSON.parse(response.stdout).workflow_runs;
     if (!Array.isArray(runs)) throw new Error('INVALID_WORKFLOW_RUNS');
     const candidates = runs.filter(item => Number.isSafeInteger(item.id) && item.id > 0
         && String(item.id) !== String(runId) && item.head_branch === branch
         && item.head_repository?.full_name === repository && item.status === 'completed'
         && ['schedule', 'workflow_dispatch'].includes(item.event))
-        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 21);
-    const records = [];
-    for (const item of candidates) {
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    async function download(item) {
         const destination = path.join(directory, String(item.id));
         try {
             await run(['run', 'download', String(item.id), '--repo', repository,
                 '--name', 'match-sources-daily', '--dir', destination]);
-            records.push(await readImpl(path.join(destination, 'daily.json')));
+            return await readImpl(path.join(destination, 'daily.json'));
         } catch {
             onWarning(`无法读取历史检测 ${item.id}，本次按缺测处理。`);
         }
+    }
+    // Even 100 timed-out artifacts must leave time for the report in the 15-minute job.
+    const records = [];
+    for (let i = 0; i < candidates.length; i += 4) {
+        const batch = await Promise.all(candidates.slice(i, i + 4).map(download));
+        records.push(...batch.filter(Boolean));
     }
     return records;
 }
@@ -70,4 +76,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (process.env.GITHUB_OUTPUT) await fs.appendFile(process.env.GITHUB_OUTPUT, `status=${result.status}\nchanged=${!!result.changed}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, report);
     console.log(report);
+    if (result.status !== 'ready') process.exitCode = 2;
 }

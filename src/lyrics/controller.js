@@ -1,3 +1,4 @@
+import { readPreference, savePreference } from '../storage/preferences.js';
 import { escapeHtml } from '../shared/text.js';
 import { extractLyricsText, parseLyricsToArray, selectNeteaseLyricTracks } from './parser.js';
 import { buildLyricTimeline } from './timeline.js';
@@ -76,7 +77,7 @@ export function createLyrics({
         lyricViewport?.relayout();
     }
 
-    let lyricDisplayMode = localStorage.getItem('lyric_mode') || 'original';
+    let lyricDisplayMode = readPreference('lyric_mode') || 'original';
     if (!['original', 'both', 'roma'].includes(lyricDisplayMode)) lyricDisplayMode = 'original';
 
     // The preferred mode survives tracks that temporarily lack its extra text.
@@ -151,7 +152,7 @@ export function createLyrics({
         if (!availableLyricModes().includes(mode)) { updateLyricToggleUI(); return false; }
         const previousMode = effectiveLyricMode();
         lyricDisplayMode = mode;
-        try { localStorage.setItem('lyric_mode', mode); } catch (_) {}
+        savePreference('lyric_mode', mode);
         updateLyricToggleUI();
         if (previousMode === mode) return true;
         const lines = domService.el.lyricBox.querySelectorAll('.lyric-line');

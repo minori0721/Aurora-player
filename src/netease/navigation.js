@@ -121,10 +121,13 @@ export function createBrowser({
         }
         const wasOpen = domService.neteasePanel.classList.contains('show');
         panelsService.modalController.open(domService.neteasePanel, closeMusicBrowser);
-        if (!wasOpen) void authService.refreshVipInfo();
+        if (authService.loginStatus === 'unavailable') void authService.waitForLoginStatus();
+        else if (!wasOpen) void authService.refreshVipInfo();
         document.getElementById('toggle-netease-panel').setAttribute('aria-expanded', 'true');
         domService.neteasePageTitle.textContent = getMusicRouteTitle(route);
 
+        const progressive = route.kind === 'search' && route.type === 'all' && route.q;
+        if (progressive) domService.neteaseBrowserScroll.scrollTop = 0;
         try {
             if (route.kind === 'search') {
                 musicBrowserState.lastSearchRoute = { ...route };
@@ -177,7 +180,9 @@ export function createBrowser({
         }
         musicBrowserState.navigationControllers.delete(controller);
         requestAnimationFrame(() => {
-            if (currentMusicNavigationIs(token, hash)) domService.neteaseBrowserScroll.scrollTop = Math.max(0, Number(restoreScroll) || 0);
+            if (currentMusicNavigationIs(token, hash) && (!progressive || !domService.neteaseBrowserScroll.scrollTop)) {
+                domService.neteaseBrowserScroll.scrollTop = Math.max(0, Number(restoreScroll) || 0);
+            }
         });
         contentService.updateMusicMiniPlayer();
     }

@@ -1,4 +1,5 @@
-import { cleanCookie, escapeHtml, fmtTime, toHttps } from '../shared/text.js';
+import { escapeHtml, fmtTime, toHttps } from '../shared/text.js';
+import { createAccountRequest } from './account-request.js';
 import { coverImageUrl } from '../shared/cover-url.js';
 import { parseMusicRoute, positiveMusicInteger } from './routes.js';
 import { normalizeMusicAlbum, normalizeMusicArtist, normalizeMusicSong } from './models.js';
@@ -7,6 +8,12 @@ import { createQueueFeedback } from './queue-feedback.js';
 
 const MUSIC_PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 5 11 7-11 7Z"/></svg>';
 const MUSIC_PAUSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4H6v16h3zM18 4h-3v16h3z"/></svg>';
+
+export function isSearchResponse(type, data) {
+    const items = data?.result?.[type + 's'];
+    const total = data?.result?.[type + 'Count'];
+    return data?.code === 200 && (Array.isArray(items) || (items == null && total === 0));
+}
 
 export function isMusicStaticResponse(path, data) {
     const endpoint = new URL(path, 'https://music.invalid').pathname;
@@ -31,8 +38,10 @@ export function createContent({
     playback: playbackService,
     playlistView: playlistViewService,
     prefetch: prefetchService,
-    queue: queueService
+    queue: queueService,
+    transfer: transferService
 } = {}) {
+    const requestAccount = createAccountRequest({ api: apiService, auth: authService });
     const MUSIC_FALLBACK_COVER = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160"><rect width="160" height="160" rx="12" fill="#e8edf3"/><circle cx="80" cy="80" r="42" fill="#c7d2de"/><circle cx="80" cy="80" r="12" fill="#f8fbff"/></svg>');
 
     const MUSIC_FALLBACK_ARTIST = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160"><rect width="160" height="160" rx="80" fill="#e8edf3"/><circle cx="80" cy="62" r="28" fill="#c7d2de"/><path d="M31 145c5-31 24-48 49-48s44 17 49 48" fill="#c7d2de"/></svg>');
@@ -223,13 +232,15 @@ export function createContent({
         queueFeedback.show(message);
     }
 
-    async function fetchMusicSearch(type, keyword, limit, offset, signal) {
+    async function fetchMusicSearch(type, keyword, limit, offset, signal, forceRefresh = false) {
         const endpointTypes = { song: 1, album: 10, artist: 100 };
         const apiType = endpointTypes[type];
         if (!apiType) throw new Error('不支持的搜索类型');
         const path = `/cloudsearch?keywords=${encodeURIComponent(keyword)}&type=${apiType}&limit=${limit}&offset=${offset}`;
-        const json = await cacheService.cachedFetchJson(apiService.buildApiUrl(path), { signal, useQueue: true }, 300_000);
-        if (json?.code !== 200 || !json.result) throw new Error('搜索接口返回异常');
+        const json = await transferService.withRequestTimeout(signal, 12000, '搜索超时', requestSignal =>
+            cacheService.cachedFetchJson(apiService.buildApiUrl(path), { signal: requestSignal, useQueue: true, priority: 'interactive',
+                cachePredicate: data => isSearchResponse(type, data), forceRefresh }, 300_000));
+        if (!isSearchResponse(type, json)) throw new Error('搜索接口返回异常');
         if (type === 'song') return { items: json.result.songs || [], total: Number(json.result.songCount || 0) };
         if (type === 'album') return { items: json.result.albums || [], total: Number(json.result.albumCount || 0) };
         return { items: json.result.artists || [], total: Number(json.result.artistCount || 0) };
@@ -295,40 +306,47 @@ export function createContent({
         if (!query) return;
         musicImages.clear(domService.searchResults);
         domService.searchResults.innerHTML = '<div class="netease-loading">搜索中...</div>';
-        domService.searchBtn.disabled = true;
         const hash = window.location.hash;
         try {
             if (type === 'all') {
-                const settled = await Promise.allSettled([
-                    fetchMusicSearch('song', query, 8, 0, signal),
-                    fetchMusicSearch('album', query, 6, 0, signal),
-                    fetchMusicSearch('artist', query, 6, 0, signal)
-                ]);
-                if (!browserService.currentMusicNavigationIs(token, hash)) return;
-                domService.searchResults.innerHTML = '';
-                const definitions = [
-                    { name: '歌曲', type: 'song', result: settled[0] },
-                    { name: '专辑', type: 'album', result: settled[1] },
-                    { name: '歌手', type: 'artist', result: settled[2] }
-                ];
-                let visibleSections = 0;
-                definitions.forEach(definition => {
-                    const section = createMusicSection(definition.name, () => browserService.navigateMusic({ kind: 'search', q: query, type: definition.type, page: 1 }));
-                    if (definition.result.status === 'rejected') {
-                        section.insertAdjacentHTML('beforeend', `<div class="music-browser-state">${escapeHtml(definition.name)}加载失败<br><button class="music-retry-btn" data-music-reload>重试</button></div>`);
-                    } else if (!definition.result.value.items.length) {
-                        section.insertAdjacentHTML('beforeend', '<div class="netease-empty">没有结果</div>');
-                    } else {
-                        visibleSections++;
-                        if (definition.type === 'song') renderMusicSongRows(definition.result.value.items, section, { sourceType: 'search', title: query });
-                        else if (definition.type === 'album') renderMusicAlbumCards(definition.result.value.items, section);
-                        else renderMusicArtistCards(definition.result.value.items, section);
+                domService.searchResults.replaceChildren();
+                const current = () => browserService.currentMusicNavigationIs(token, hash);
+                const load = async (section, name, kind, forceRefresh = false) => {
+                    const status = document.createElement('div');
+                    status.className = 'netease-loading';
+                    status.textContent = '搜索中...';
+                    section.appendChild(status);
+                    let result;
+                    try {
+                        result = await fetchMusicSearch(kind, query, kind === 'song' ? 8 : 6, 0, signal, forceRefresh);
+                    } catch {
+                        if (!current()) return;
+                        status.className = 'music-browser-state';
+                        status.textContent = name + '加载失败 ';
+                        const retry = document.createElement('button');
+                        retry.className = 'music-retry-btn';
+                        retry.textContent = '重试';
+                        retry.onclick = () => { status.remove(); void load(section, name, kind, true); };
+                        status.appendChild(retry);
+                        return;
                     }
+                    if (!current()) return;
+                    if (!result.items.length) {
+                        status.className = 'netease-empty';
+                        status.textContent = '没有结果';
+                        return;
+                    }
+                    status.remove();
+                    if (kind === 'song') renderMusicSongRows(result.items, section, { sourceType: 'search', title: query });
+                    else if (kind === 'album') renderMusicAlbumCards(result.items, section);
+                    else renderMusicArtistCards(result.items, section);
+                    observeMusicImages(section);
+                };
+                await Promise.all([['歌曲', 'song'], ['专辑', 'album'], ['歌手', 'artist']].map(([name, kind]) => {
+                    const section = createMusicSection(name, () => browserService.navigateMusic({ kind: 'search', q: query, type: kind, page: 1 }));
                     domService.searchResults.appendChild(section);
-                });
-                if (!visibleSections && settled.every(result => result.status === 'fulfilled')) {
-                    domService.searchResults.innerHTML = '<div class="netease-empty">没有找到相关内容</div>';
-                }
+                    return load(section, name, kind);
+                }));
                 return;
             }
 
@@ -387,11 +405,6 @@ export function createContent({
         );
     }
 
-    function withMusicCookie(path) {
-        if (!authService.neteaseCookie) return path;
-        const separator = path.includes('?') ? '&' : '?';
-        return `${path}${separator}cookie=${encodeURIComponent(cleanCookie(authService.neteaseCookie))}`;
-    }
 
     async function fetchMusicStatic(path, signal, ttl = 1_800_000, options = {}) {
         const requestOptions = {
@@ -414,11 +427,12 @@ export function createContent({
             useQueue: true,
             priority: options.priority || 'interactive',
             cacheScope: 'account',
+            accountCookie: snapshot.cookie,
             forceRefresh: !!options.forceRefresh
         };
         if (signal) requestOptions.signal = signal;
         const json = await cacheService.cachedFetchJson(
-            apiService.buildApiUrl(withMusicCookie(path)),
+            apiService.buildApiUrl(path),
             requestOptions,
             15_000
         );
@@ -817,7 +831,9 @@ export function createContent({
             const endpoint = type === 'album' ? '/album/detail/dynamic' : '/artist/detail/dynamic';
             const dynamic = await fetchMusicDynamic(`${endpoint}?id=${id}`, browserService.musicBrowserState.controller?.signal, { forceRefresh: true });
             if (!authService.isAuthSnapshotCurrent(snapshot)) return;
-            const active = type === 'album' ? !!dynamic.isSub : !!dynamic.followed;
+            const value = type === 'album' ? dynamic.isSub : dynamic.followed;
+            if (![true, false, 0, 1].includes(value)) throw new Error('收藏状态未确认');
+            const active = !!value;
             button.dataset.active = active ? 'true' : 'false';
             button.dataset.musicSubscriptionState = 'known';
             button.disabled = false;
@@ -851,27 +867,29 @@ export function createContent({
         button.textContent = '处理中...';
         try {
             const endpoint = type === 'album' ? '/album/sub' : '/artist/sub';
-            const path = `${endpoint}?id=${id}&t=${wasActive ? 0 : 1}&cookie=${encodeURIComponent(cleanCookie(authService.neteaseCookie))}&timestamp=${Date.now()}`;
-            const response = await authService.accountFetch(apiService.buildApiUrl(path), { cache: 'no-store' });
-            const json = await response.json();
-            if (!authService.isAuthSnapshotCurrent(snapshot)) throw new DOMException('stale account response', 'AbortError');
-            if (!response.ok || json?.code !== 200) {
-                if ([301, 302].includes(json?.code)) {
-                    await authService.neteaseLogout();
-                    browserService.musicBrowserState.authReturnHash = window.location.hash;
-                    await authService.showLogin();
-                    return;
-                }
-                throw new Error(json?.message || `HTTP ${response.status}`);
-            }
+            await requestAccount(endpoint, { id, t: wasActive ? 0 : 1 });
+            if (!authService.isAuthSnapshotCurrent(snapshot)) return;
             cacheService.clearAccountJsonCache();
+            if (!button.isConnected) return;
             const scrollTop = domService.neteaseBrowserScroll.scrollTop;
             await browserService.renderMusicRoute(parseMusicRoute(), scrollTop);
             debugService.log(`${type === 'album' ? '专辑收藏' : '歌手关注'}已更新`, 'success');
         } catch (error) {
-            if (error?.name === 'AbortError') return;
+            if (error?.name === 'AbortError' || !authService.isAuthSnapshotCurrent(snapshot)) return;
+            if (error.uncertain) {
+                cacheService.clearAccountJsonCache();
+                button.dataset.musicSubscriptionState = 'unknown';
+                if (button.isConnected) await refreshMusicSubscriptionState(button);
+                return;
+            }
             button.disabled = false;
             button.textContent = originalText;
+            if ([301, 302].includes(error.apiCode) && authService.isAuthSnapshotCurrent(snapshot)) {
+                await authService.neteaseLogout();
+                browserService.musicBrowserState.authReturnHash = window.location.hash;
+                await authService.showLogin();
+                return;
+            }
             debugService.log(`账号操作失败: ${error?.message || error}`, 'error');
         }
     }

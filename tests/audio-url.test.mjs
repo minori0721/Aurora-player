@@ -35,6 +35,40 @@ for (const strategy of ['lossless', 'hires']) {
     });
 }
 
+for (const delay of [1000, 4000, 5000, 8000, Infinity]) {
+    test('lossless upgrade deadline: ' + delay, async t => {
+        const f = fixture(t);
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        f.state.handler = url => url.searchParams.get('source') === MATCH_SOURCE_ORDERS.lossless[0]
+            ? response({ code: 200, data: 'https://cdn.test/full.mp3' })
+            : new Promise(resolve => { if (Number.isFinite(delay)) setTimeout(() => resolve(good()), delay); });
+        const pending = f.match(manual, 'lossless');
+        for (let i = 0; i < 15; i++) await settle();
+        t.mock.timers.tick(Math.min(delay, 5000));
+        const result = await pending;
+        assert.equal(result.audioUrl.endsWith('.flac'), delay < 5000);
+        assert.equal(f.matchCalls.length, 2);
+    });
+}
+
+test('the 30 second resolution deadline preserves a late playable candidate', async t => {
+    const f = fixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    f.state.handler = url => new Promise(resolve => {
+        if (url.pathname.endsWith('/v1')) setTimeout(() => resolve(response({ code: 200, data: [] })), 14000);
+        else if (url.searchParams.get('source') === MATCH_SOURCE_ORDERS.lossless[0]) {
+            setTimeout(() => resolve(response({ code: 200, data: 'https://cdn.test/full.mp3' })), 14000);
+        }
+    });
+    const pending = f.resolver.resolveNeteaseAudioUrlWithTimeout(1, f.auth.neteaseCookie, 'lossless', manual);
+    for (const step of [14000, 14000, 2000]) {
+        await settle();
+        t.mock.timers.tick(step);
+    }
+    assert.equal((await pending).audioUrl, 'https://cdn.test/full.mp3');
+    assert.equal(f.matchCalls.length, 2);
+});
+
 test('lossless returns an existing MP3 after the preferred sources rather than waiting on degraded sources', async t => {
     const f = fixture(t);
     const first = MATCH_SOURCE_ORDERS.lossless[0];
@@ -91,7 +125,7 @@ function fixture(t) {
     cache.invalidateJsonCache = (...args) => { invalidations.push(args[0]); return invalidate(...args); };
     const resolver = createResolver({ auth, cache, transfer: createTransfer(), api: { buildApiUrl: path => `https://api.test${path}` } });
     const match = (options = idle, sources = ['bikonoo', 'msls'], id = 1, level = auth.neteaseQuality) => resolver.fetchNeteaseMatchAudio(id, options, 30_000, sources, level);
-    const resolve = (options = manual) => resolver.resolveNeteaseAudioUrlWithTimeout(1, `&cookie=${encodeURIComponent(auth.neteaseCookie)}`, auth.neteaseQuality, options, 30_000, ['bikonoo', 'msls']);
+    const resolve = (options = manual) => resolver.resolveNeteaseAudioUrlWithTimeout(1, auth.neteaseCookie, auth.neteaseQuality, options, 30_000, ['bikonoo', 'msls']);
     return { auth, cache, calls, indexedDB, invalidations, resolver, state, match, resolve,
         get matchCalls() { return calls.filter(call => call.url.pathname === '/song/url/match'); } };
 }
@@ -99,7 +133,9 @@ function fixture(t) {
 test('official requests retain account isolation while match GETs never carry credentials', async t => {
     const f = fixture(t), result = await f.resolve();
     assert.equal(result.usedMatch, true); assert.equal(result.matchSource, 'bikonoo');
-    assert.equal(f.calls[0].url.searchParams.get('cookie'), f.auth.neteaseCookie);
+    assert.equal(f.calls[0].url.searchParams.has('cookie'), false);
+    assert.equal(f.calls[0].options.method, 'POST');
+    assert.equal(JSON.parse(f.calls[0].options.body).cookie, f.auth.neteaseCookie);
     assert.equal(f.matchCalls.length, 1);
     assert.equal(f.matchCalls[0].url.searchParams.has('cookie'), false);
     assert.equal(f.matchCalls[0].options.body, undefined);
@@ -144,7 +180,10 @@ test('a membership change bypasses old official JSON and resolved URLs without c
     assert.equal(f.auth.authGeneration, 1);
     await f.resolve(); assert.equal(f.calls.length, 2);
     await f.resolver.invalidateNeteaseResolvedAudioCache(1);
-    assert.ok(f.invalidations.includes(f.calls[1].url.toString()));
+    const cacheUrl = new URL(f.calls[1].url);
+    assert.ok(cacheUrl.searchParams.has('accountNonce'));
+    cacheUrl.searchParams.delete('accountNonce');
+    assert.ok(f.invalidations.includes(cacheUrl.toString()));
 });
 
 test('late pre-renewal responses cannot overwrite the renewed resolver cache', async t => {

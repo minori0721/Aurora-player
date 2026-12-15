@@ -119,9 +119,7 @@ export function createQueue({
                 else playTrackFromPlaylist(0);
                 return;
         }
-        const locked = prefetchService.hasLockedNextPreloadTarget(playlist, prefetchService.nextPreloadIndex)
-            ? prefetchService.nextPreloadIndex : null;
-        nextIdx = plan.nextIndex(playMode, locked);
+        nextIdx = plan.nextIndex(playMode);
         if (nextIdx === null) { playbackService.stopAudio('idle'); return; }
 
         // 目标改变时无论手动还是自动都取消旧预取；目标一致时保留以复用。
@@ -239,9 +237,10 @@ export function createQueue({
         const previousMode = playMode;
         const hasCustomLoop = !!playbackService.getActiveCustomLoop();
         playMode = (playMode + 1) % 3;
+        if (playMode === 1) plan.resetShuffle();
         updatePlayModeUI();
         prefetchService.prefetchAttempted = false;
-        if(playMode === 2) {
+        if (playMode === 2 || (playMode === 1 && plan.nextIndex(playMode) !== prefetchService.nextPreloadIndex)) {
             prefetchService.cancelNextPreload();
         }
         const singleLoopModeChanged = (previousMode === 2) !== (playMode === 2);
