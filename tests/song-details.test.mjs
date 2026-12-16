@@ -199,6 +199,8 @@ test('metadata load cancellation leaves the queue paused and cannot launch onlin
         beginPlaybackAction() { this.currentAbortController?.abort(); return ++token; },
         getPlaybackLoad: () => ({}), isPlaybackActionCurrent: candidate => candidate === token,
         stopAudio(status) { this.playbackState.status = status; }, resetPlaybackTimeline() {},
+        beginLoadRequest() { return this.currentAbortController = new AbortController(); },
+        releaseLoadRequest(controller) { if (this.currentAbortController === controller) this.currentAbortController = null; },
         unlockAudioContext: async () => true, releasePlaybackLoad() {},
         setPlaybackStatus(status) { this.playbackState.status = status; }
     };
@@ -212,7 +214,7 @@ test('metadata load cancellation leaves the queue paused and cannot launch onlin
         covers: { setMainCover() {} },
         onlinePlayback: { playNeteaseSong() { played++; } }
     });
-    queue.playlist = [{ netease: true, songId: 1 }];
+    queue.replaceQueue([{ netease: true, songId: 1 }]);
     const pending = queue.playTrackFromPlaylist(0);
     await settle();
     assert.ok(playback.currentAbortController);
@@ -231,7 +233,9 @@ test('playing a restored placeholder fetches details and updates its row before 
     const playback = { playbackState: { status: 'idle' }, playbackWantsPlay: true, transportVersion: 0,
         beginPlaybackAction: () => ++token, getPlaybackLoad: () => ({}), releasePlaybackLoad() {},
         isPlaybackActionCurrent: (candidate, track) => candidate === token && queue.playlist[queue.curIdx] === track,
-        stopAudio(status) { this.playbackState.status = status; }, resetPlaybackTimeline() {}, unlockAudioContext: async () => true };
+        stopAudio(status) { this.playbackState.status = status; }, resetPlaybackTimeline() {},
+        beginLoadRequest() { return this.currentAbortController = new AbortController(); },
+        releaseLoadRequest(controller) { if (this.currentAbortController === controller) this.currentAbortController = null; }, unlockAudioContext: async () => true };
     const content = { clearMusicQueueFeedback() {}, updateMusicMiniPlayer() {} };
     const playlistView = { ensurePlaylistRenderedAndActive() {}, refreshPlaylistItem: index => rows.push(index) };
     const details = createSongDetails({
@@ -249,7 +253,7 @@ test('playing a restored placeholder fetches details and updates its row before 
         persistence: { schedulePlaylistTrackSave: index => saved.push(index) },
         onlinePlayback: { playNeteaseSong: async value => played.push(value) }
     });
-    queue.playlist = [{ netease: true, songId: 4, name: 'Song 4 (pending)' }];
+    queue.replaceQueue([{ netease: true, songId: 4, name: 'Song 4 (pending)' }]);
     await queue.playTrackFromPlaylist(0);
     assert.equal(requests.length, 1); assert.equal(new URL(requests[0]).searchParams.get('ids'), '4');
     assert.equal(queue.playlist[0].name, 'song-4 - artist');

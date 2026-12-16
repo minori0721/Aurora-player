@@ -431,7 +431,13 @@ export function createSongActions({ api, auth, cache, myPlaylists, debug } = {})
             pickerToken++;
             pickerController?.abort();
             pickerController = null;
-            clearPickerContent();
+            // Keep the exiting dialog intact without clearing a newly opened picker.
+            const exit = dialog.getAnimations?.().find(item => item.transitionProperty === 'opacity');
+            if (exit) {
+                const closing = pickerToken;
+                const clear = () => { if (pickerToken === closing && !dialog.open) clearPickerContent(); };
+                exit.finished.then(clear, clear);
+            } else clearPickerContent();
             const target = picker.returnFocus;
             if (target?.isConnected && !target.hidden && !target.disabled) target.focus();
             picker.returnFocus = null;

@@ -14,7 +14,7 @@ export function createDownload({
     cloud: cloudService,
     transfer: transferService
 } = {}) {
-    let _currentPlaying = null;
+    let currentTrack = null;
     let destination = 'device';
 
     function openCloudTasks() {
@@ -63,16 +63,29 @@ export function createDownload({
         return null;
     }
 
+    let pendingExit = null;
+
     function closeDownloadModal() {
         cancelDownloadProbes();
         panelsService.modalController.close(domService.downloadModal);
-        domService.downloadListEl.innerHTML = '';
+        // Keep the dialog height stable during exit. A reopened dialog owns its own rows.
+        const exit = domService.downloadModal.getAnimations?.().find(animation => animation.transitionProperty === 'opacity');
+        pendingExit = exit;
+        const clear = () => {
+            if (pendingExit !== exit) return;
+            pendingExit = null;
+            if (!domService.downloadModal.classList.contains('show')) domService.downloadListEl.innerHTML = '';
+        };
+        if (exit) exit.finished.then(clear, clear);
+        else clear();
     }
 
     let initialized = false;
     return {
-        get _currentPlaying() { return _currentPlaying; },
-        set _currentPlaying(value) { _currentPlaying = value; },
+        setCurrentTrack(track) { currentTrack = track; },
+        updateSongDetail(songId, detail) {
+            if (currentTrack?.songId === songId) currentTrack.songData = detail;
+        },
         cancelDownloadProbes,
         initialize() {
             if (initialized) return;
@@ -99,7 +112,7 @@ export function createDownload({
 
             // 弹出下载模态并检测各音质可用性
             domService.downloadBtn.onclick = async function() {
-                const playing = _currentPlaying || null;
+                const playing = currentTrack;
                 if ((!playing || playing.playToken !== playbackService._currentPlayActionToken || !playing.netease)
                     && cloudService.getSnapshot().length) {
                     openCloudTasks();

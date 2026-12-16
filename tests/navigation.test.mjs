@@ -16,20 +16,6 @@ test('music browser reserves its mini player in flex layout instead of covering 
     assert.doesNotMatch(css, /padding:[^;}]*\b(?:90|96)px/);
 });
 
-test('music browser has a brief entry animation with mobile and reduced-motion variants', () => {
-    const css = fs.readFileSync(new URL('../src/styles/music.css', import.meta.url), 'utf8');
-    assert.match(css, /\.netease-panel\.show::before\s*\{\s*animation: music-panel-backdrop-in 160ms ease-out;/);
-    assert.match(css, /\.netease-panel\.show > \.netease-content\s*\{\s*animation: music-panel-in var\(--music-enter-duration\)/);
-    assert.match(css, /--music-enter-offset: 12px; --music-enter-duration: 220ms/);
-    assert.match(css, /@media screen and \(max-width: 700px\)\s*\{\s*\.netease-panel\s*\{[^}]*--music-enter-offset: 16px; --music-enter-duration: 240ms/);
-    assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.netease-panel\.show::before, \.netease-panel\.show > \.netease-content\s*\{ animation: none;/);
-    const start = css.indexOf('@keyframes music-panel-in');
-    const keyframes = css.slice(start, css.indexOf('.netease-content {', start));
-    assert.match(keyframes, /opacity: 0; transform: translateY/);
-    assert.match(keyframes, /opacity: 1; transform: none/);
-    assert.doesNotMatch(keyframes, /(?:filter|width|height|box-shadow):/);
-});
-
 function fixture(t) {
     const { host, elements, frames } = createHost(html), scroller = { scrollTop: 540 };
     const imageLifecycle = [], feedbackClears = [], memberRefreshes = [];

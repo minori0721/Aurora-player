@@ -195,6 +195,24 @@ export function createPrefetch({
         return result;
     }
 
+    function beginOnlineTrack(songId) {
+        task.attempted = false;
+        const matches = isNextPreloadCompatible() && task.songId === Number(songId);
+        if (!matches && task.kind !== 'none') cancelNextPreload({ silent: true, resetDetails: false });
+        return matches && task.budget ? task.budget : { urlRefreshUsed: false, stallRecoveryUsed: false };
+    }
+
+    async function takeLocalPreload(index, track) {
+        if (task.kind !== 'local' || !hasLockedNextPreloadTarget(queueService.playlist, index, track)) return null;
+        const pending = task;
+        if (pending.loading && !await waitForPrefetchCompletion()) {
+            if (task === pending) cancelNextPreload();
+            return null;
+        }
+        if (task !== pending) return null;
+        return takeNextPreloadedRawData(index, track)?.ab || null;
+    }
+
     async function takeNeteasePreload(songId, { signal, preferStream = false } = {}) {
         const token = task.token;
         const queueRef = queueService.playlist;
@@ -247,8 +265,14 @@ export function createPrefetch({
 
     function getLikelyNextPlaylistIndex() {
         if (!queueService.playlist || queueService.playlist.length === 0 || queueService.curIdx < 0 || queueService.playMode === 2) return null;
-        return queueService.getNextPlaylistIndex(
-            hasLockedNextPreloadTarget(queueService.playlist, task.index) ? task.index : null);
+        return queueService.getNextPlaylistIndex();
+    }
+
+    function keepOnlyNextTarget(index) {
+        if (task.index === index && hasLockedNextPreloadTarget()) return;
+        if (task.loading || task.ready || task.audioWork || (task.kind !== 'none' && task.status !== 'idle')) {
+            cancelNextPreload();
+        }
     }
 
     function retargetNextPreload() {
@@ -447,6 +471,16 @@ export function createPrefetch({
     }
 
     // 本地仍提前 10 秒；网易云大文件只在剩余 25 秒时开始完整下载。
+    function onPlaybackProgress(remaining) {
+        warmNextStreamIfNeeded(remaining);
+        if (task.ready || task.attempted || !playbackService.playbackState.isPlaying || playbackService.getActiveCustomLoop()) return;
+        const index = getLikelyNextPlaylistIndex();
+        const track = index === null ? null : queueService.playlist[index];
+        if (!track || remaining > (track.netease ? getNeteasePrefetchTriggerSec(track) : LOCAL_PREFETCH_TRIGGER_SEC)) return;
+        task.attempted = true;
+        void prefetchNextSong(index);
+    }
+
     async function prefetchNextSong(requestedIndex = null) {
         try {
             if (!queueService.playlist || queueService.playlist.length === 0 || queueService.curIdx < 0 || queueService.playMode === 2 || playbackService.getActiveCustomLoop() || !playbackService.playbackState.isPlaying) return;
@@ -573,33 +607,23 @@ export function createPrefetch({
     }
 
     return {
-        warmNextStreamIfNeeded,
-        takeNextStreamWarm,
-        get LOCAL_PREFETCH_TRIGGER_SEC() { return LOCAL_PREFETCH_TRIGGER_SEC; },
+        onPlaybackProgress,
+        beginOnlineTrack,
+        takeLocalPreload,
+        resetPrefetchAttempt() { task.attempted = false; },
+        keepOnlyNextTarget,
         resetNeteaseDetailPrefetchState,
         get nextSongRawData() { return task.raw; },
         get hasPreloaded() { return task.ready; },
         get nextPreloadIndex() { return task.index; },
-        get prefetchAttempted() { return task.attempted; },
-        set prefetchAttempted(value) { task.attempted = value; },
-        get prefetchInProgress() { return task.loading; },
         get nextSongFetchPromise() { return task.audioWork; },
-        get nextSongPreloadMeta() { return task.meta; },
-        get nextPreloadToken() { return task.token; },
-        get nextPreloadSongId() { return task.songId; },
         get nextPreloadKind() { return task.kind; },
         get nextPreloadStatus() { return task.status; },
-        get nextPreloadRecoveryBudget() { return task.budget; },
         hasLockedNextPreloadTarget,
         isNextPreloadCompatible,
-        isNextPreloadSnapshotCurrent,
-        takeNextPrewarmedNeteaseUrl,
-        getNeteasePrefetchTriggerSec,
         takeNextPreloadedRawData,
         takeNeteasePreload,
-        waitForPrefetchCompletion,
         cancelNextPreload,
-        getLikelyNextPlaylistIndex,
         retargetNextPreload,
         applyNeteaseSongDetailToPlaylist,
         prefetchUpcomingNeteaseDetails,

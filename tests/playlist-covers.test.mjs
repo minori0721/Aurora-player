@@ -87,6 +87,24 @@ function fixture(t) {
     return { covers, env, root, container, frames, timers, requests, images, observers, add, enter, leave, flush, tick };
 }
 
+test('programmatic jump skips intermediate covers and resumes after scrolling settles', t => {
+    const f = fixture(t);
+    const middle = f.add(12), target = f.add(23);
+    f.covers.deferForJump();
+    f.enter(middle);
+    f.flush();
+    for (let step = 0; step < 4; step++) {
+        f.tick(80);
+        f.root.dispatchEvent({ type: 'scroll' });
+    }
+    f.leave(middle);
+    f.enter(target);
+    f.tick(119);
+    assert.equal(f.requests.length, 0);
+    f.tick(1);
+    assert.deepEqual(f.requests.map(r => r.id), [23]);
+});
+
 test('cover URLs replace size parameters without losing unrelated parameters', () => {
     assert.equal(playlistCoverSrc('http://p4.music.126.net/a?param=500y500&v=2'), 'https://p4.music.126.net/a?param=80y80&v=2');
     assert.equal(playlistCoverSrc('https://cover.invalid/a?param=500y500&v=2'), 'https://cover.invalid/a?param=500y500&v=2');

@@ -24,7 +24,7 @@ export function createPlaylistCovers({ root, container }, env = window) {
     const nearby = new Set(), observed = new Set(), active = new Set();
     let generation = 0, observer = null, resizeObserver = null;
     let frame = null, wakeTimer = null, wakeAt = Infinity;
-    let lastScrollAt = -Infinity, reclaimed = 0, initialized = false, disposed = false;
+    let jumpUntil = 0, lastScrollAt = -Infinity, reclaimed = 0, initialized = false, disposed = false;
     const now = () => env.performance.now();
     const isOpen = () => !disposed && root.classList.contains('show') && !env.document.hidden;
     const current = (img, src = img.dataset.coverSrc) => img.isConnected
@@ -192,6 +192,14 @@ export function createPlaylistCovers({ root, container }, env = window) {
             } else if (!resource.job) pending.push(resource);
             else resource.job.probe.fetchPriority = resource.visible ? 'auto' : 'low';
         }
+        // Cached thumbnails can be shown during a jump; fetch only at the destination.
+        for (const resource of loaded) for (const img of [...resource.waiters]) apply(resource, img);
+        if (time < jumpUntil) {
+            wakeAtTime(jumpUntil);
+            trim();
+            return;
+        }
+        jumpUntil = 0;
         const ready = pending.filter(resource => resource.retryAt <= time && (resource.visible || !resource.failures));
         ready.sort((a, b) => (a.visible ? (a.failures ? 1 : 0) : 2) - (b.visible ? (b.failures ? 1 : 0) : 2)
             || a.distance - b.distance);
@@ -201,7 +209,6 @@ export function createPlaylistCovers({ root, container }, env = window) {
                 .map(job => ({ job, gap: Math.min(...job.anchors.filter(img => current(img, job.resource.src))
                     .map(img => distance(img.getBoundingClientRect(), bounds))) }))
                 .filter(item => item.gap > MARGIN).sort((a, b) => b.gap - a.gap) : [];
-        for (const resource of loaded) for (const img of [...resource.waiters]) apply(resource, img);
         for (const { job } of remote) {
                 const due = Math.max(idleAt, job.startedAt + RECLAIM_AFTER_MS);
                 if (due > time) { wakeAtTime(due); continue; }
@@ -278,6 +285,7 @@ export function createPlaylistCovers({ root, container }, env = window) {
         observed.clear();
         nearby.clear();
         reclaimed = 0;
+        jumpUntil = 0;
         lastScrollAt = -Infinity;
         for (const resource of resources.values()) resource.waiters.clear();
     }
@@ -289,8 +297,13 @@ export function createPlaylistCovers({ root, container }, env = window) {
         trim();
     }
 
+    function deferForJump() {
+        jumpUntil = now() + SCROLL_IDLE_MS;
+    }
+
     function onScroll() {
         lastScrollAt = now();
+        if (jumpUntil) jumpUntil = lastScrollAt + SCROLL_IDLE_MS;
         reclaimed = 0;
         requestUpdate();
     }
@@ -322,5 +335,5 @@ export function createPlaylistCovers({ root, container }, env = window) {
         resources.clear();
     }
 
-    return { bind, observe, suspend, reset, initialize, dispose, visibilityChanged: requestUpdate };
+    return { bind, observe, suspend, reset, initialize, dispose, deferForJump, visibilityChanged: requestUpdate };
 }

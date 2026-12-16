@@ -1,6 +1,7 @@
 import { toHttps } from '../shared/text.js';
 import { createPlaylistCovers } from './covers.js';
 import { createPlaylistFade } from './fade.js';
+import { createVirtualRows, useVirtualRows } from './virtual-rows.js';
 import { createPlaylistRows } from './rows.js';
 import { matchesPlaylistSearch, normalizePlaylistSearch, playlistSearchKey } from './search.js';
 
@@ -12,7 +13,7 @@ export function createPlaylistView({
 } = {}) {
     const playlistCovers = createPlaylistCovers({ root: domService.el.plSidebar, container: domService.el.plItems || domService.el.plContainer });
     const playlistFade = createPlaylistFade({ root: domService.el.plSidebar, containers: [domService.el.plContainer, domService.el.plTemporaryContainer] });
-    const observePlaylistCovers = () => { playlistCovers.observe(); playlistFade.observe(); };
+    const observePlaylistCovers = () => { baseRows.draw?.(); playlistCovers.observe(); playlistFade.observe(); };
     const pausePlaylistCovers = () => { playlistCovers.suspend(); playlistFade.suspend(); };
 
     let activePlaylistRow = null;
@@ -20,10 +21,30 @@ export function createPlaylistView({
     let searchQueue = queueService.playlist, searchTerms = [], searchKeys = [];
     let searchFrame = 0, composing = false, unfilteredScrollTop = 0;
     let temporaryRows = new Map(), renderedTemporary = [];
-    const baseRows = createPlaylistRows(domService.el.plContainer);
+    let baseRows = createPlaylistRows(domService.el.plContainer);
     const manualRows = domService.el.plTemporaryContainer ? createPlaylistRows(domService.el.plTemporaryContainer) : null;
     const base = () => queueService.basePlaylist;
     const rowAt = index => index < base().length ? baseRows.at(index) : temporaryRows.get(index);
+
+    function locateRow(index) {
+        return index < base().length && baseRows.virtual ? baseRows.locate(index) : rowAt(index);
+    }
+
+    function bindVirtualRow(index, recycled) {
+        const row = createPlaylistRow(base()[index], index, index + 1, recycled);
+        if (index === queueService.curIdx) {
+            row.classList.add('active');
+            row.setAttribute('aria-current', 'true');
+            activePlaylistRow = row;
+        }
+        return row;
+    }
+
+    function releaseVirtualRow(row) {
+        if (activePlaylistRow === row) activePlaylistRow = null;
+        if (row._cover.dataset.coverSrc) playlistCovers.bind(row._cover, '');
+        row._track = null;
+    }
 
     function updateSearchUI() {
         const { plSearch, plSearchClear, plSearchEmpty } = domService.el;
@@ -53,6 +74,10 @@ export function createPlaylistView({
         const hasResults = baseRows.visibleCount + (manualRows?.visibleCount || 0) > 0;
         // Settle nonempty results before cover scheduling; empty layouts need no redundant scroll write.
         if (restore && (searchTerms.length && hasResults || nextScrollTop !== previousScrollTop)) domService.el.plSidebar.scrollTop = nextScrollTop;
+        if (baseRows.virtual) {
+            baseRows.draw();
+            playlistFade.observe();
+        }
         playlistCovers.visibilityChanged();
         playlistFade.refresh();
     }
@@ -138,11 +163,12 @@ export function createPlaylistView({
         const track = queueService.playlist[index];
         if (!track) return;
         const isVisible = matchesTrack(track, index);
+        const visibilityChanged = index < base().length ? baseRows.setVisible(index, isVisible)
+            : manualRows?.setVisible(temporaryRows.get(index)?._temporaryNumber - 1, isVisible);
+        updateSearchUI();
+        if (visibilityChanged && baseRows.virtual) playlistFade.observe();
         const row = rowAt(index);
         if (!row) return;
-        const visibilityChanged = index < base().length ? baseRows.setVisible(index, isVisible)
-            : manualRows?.setVisible(row._temporaryNumber - 1, isVisible);
-        updateSearchUI();
 
         row.setAttribute('aria-label', track.needsFile
             ? (track.fileHandle ? `授权并播放第 ${index + 1} 首：${track.name}` : `第 ${index + 1} 首：${track.name}，需要重新选择本地文件`)
@@ -169,42 +195,51 @@ export function createPlaylistView({
         }
     }
 
-    function createPlaylistRow(track, index, number = index + 1) {
-        const d = document.createElement('button');
-        d.type = 'button';
+    function createRowShell() {
+        const row = document.createElement('button');
+        row.type = 'button';
+        const number = document.createElement('span');
+        number.className = 'pl-item-index';
+        const cover = document.createElement('img');
+        cover.className = 'pl-item-cover empty';
+        cover.width = cover.height = 30;
+        cover.alt = '';
+        cover.setAttribute('aria-hidden', 'true');
+        cover.loading = 'eager';
+        cover.decoding = 'async';
+        cover.referrerPolicy = 'no-referrer';
+        const slot = document.createElement('span');
+        slot.className = 'pl-cover';
+        slot.appendChild(cover);
+        const title = document.createElement('span');
+        title.className = 'pl-item-title';
+        row.appendChild(number);
+        row.appendChild(slot);
+        row.appendChild(title);
+        row._cover = cover;
+        row._title = title;
+        row._number = number;
+        return row;
+    }
+
+    function createPlaylistRow(track, index, number = index + 1, recycled) {
+        const d = recycled || createRowShell();
         d.className = 'pl-item';
         d.setAttribute('aria-current', 'false');
-        const indexEl = document.createElement('span');
-        indexEl.className = 'pl-item-index';
-        indexEl.textContent = String(number);
-
-        const coverEl = document.createElement('img');
-        coverEl.className = 'pl-item-cover empty';
-        coverEl.width = 30;
-        coverEl.height = 30;
-        coverEl.alt = '';
-        coverEl.setAttribute('aria-hidden', 'true');
-        coverEl.loading = 'eager';
-        coverEl.decoding = 'async';
-        coverEl.referrerPolicy = 'no-referrer';
+        d._number.textContent = String(number);
+        if (recycled) {
+            for (const text of d._title.querySelectorAll('.pl-text-fade')) text.classList.remove('pl-text-fade');
+            playlistFade.invalidate(d);
+        }
         const coverUrl = toHttps(track.songData?.album?.picUrl || track.songData?.al?.picUrl || '');
-        playlistCovers.bind(coverEl, coverUrl);
-        const coverSlot = document.createElement('span');
-        coverSlot.className = 'pl-cover';
-        coverSlot.appendChild(coverEl);
-
-        const titleEl = document.createElement('span');
-        titleEl.className = 'pl-item-title';
-        d.appendChild(indexEl);
-        d.appendChild(coverSlot);
-        d.appendChild(titleEl);
+        playlistCovers.bind(d._cover, coverUrl);
         updatePlaylistCompanionMarker(d, track);
         d._track = track;
         d._queueIndex = index;
         d.setAttribute('aria-label', track.needsFile
             ? (track.fileHandle ? `授权并播放第 ${index + 1} 首：${track.name}` : `第 ${index + 1} 首：${track.name}，需要重新选择本地文件`)
             : `播放第 ${index + 1} 首：${track.name}`);
-        updatePlaylistTitle(titleEl, track);
+        updatePlaylistTitle(d._title, track);
         return d;
     }
 
@@ -256,8 +291,8 @@ export function createPlaylistView({
     }
 
     function appendPlaylistRows(startIndex = 0, force = false) {
-        if (!force && baseRows.length !== startIndex) {
-            renderPlaylist();
+        if (!force && (baseRows.length !== startIndex || !!baseRows.virtual !== useVirtualRows(base().length))) {
+            renderPlaylist({ preservePosition: true });
             return;
         }
         const digits = Math.max(3, String(base().length).length);
@@ -268,9 +303,8 @@ export function createPlaylistView({
         }
         const rows = [], matches = [];
         for (let i = startIndex; i < base().length; i++) {
-            const row = createPlaylistRow(base()[i], i);
+            if (!baseRows.virtual) rows.push(createPlaylistRow(base()[i], i));
             matches.push(matchesTrack(base()[i], i));
-            rows.push(row);
         }
         baseRows.append(rows, matches);
         renderTemporaryRows();
@@ -300,36 +334,55 @@ export function createPlaylistView({
         playlistCovers.reset();
         playlistFade.reset();
         baseRows.clear();
+        const virtual = useVirtualRows(base().length);
+        if (!!baseRows.virtual !== virtual) {
+            baseRows.dispose?.();
+            baseRows = virtual
+                ? createVirtualRows(sidebar, domService.el.plContainer, bindVirtualRow, releaseVirtualRow)
+                : createPlaylistRows(domService.el.plContainer);
+        }
         activePlaylistRow = null;
         appendPlaylistRows(0, true);
         if (preservePosition) {
-            if (focused) rowAt(queueService.indexOfTrack(focused))?.focus({ preventScroll: true });
-            const anchor = anchors.find(item => queueService.indexOfTrack(item.track) >= 0);
+            if (focused) locateRow(queueService.indexOfTrack(focused))?.focus({ preventScroll: true });
+            const anchor = anchors.find(item => baseRows.isVisible(queueService.indexOfTrack(item.track)));
             if (anchor) {
-                const row = rowAt(queueService.indexOfTrack(anchor.track));
+                const row = locateRow(queueService.indexOfTrack(anchor.track));
                 sidebar.scrollTop += row.getBoundingClientRect().top - anchor.top;
             } else sidebar.scrollTop = scrollTop;
+            baseRows.draw?.();
         }
         persistenceService.schedulePlaylistStateSave(true);
     }
 
+    function jumpBehavior(distance) {
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'instant';
+        if (baseRows.virtual && distance > domService.el.plSidebar.clientHeight) playlistCovers.deferForJump();
+        return 'smooth';
+    }
+
     function scrollPlaylistToCurrent() {
         if (!domService.el.plSidebar || !queueService.playlist || queueService.playlist.length === 0 || queueService.curIdx < 0) return;
-        const active = rowAt(queueService.curIdx);
-        if (!active) return; // no current item in list, keep still
-        const visible = queueService.curIdx < base().length ? baseRows.isVisible(queueService.curIdx)
-            : manualRows?.isVisible(active._temporaryNumber - 1);
+        const index = queueService.curIdx;
+        const visible = index < base().length ? baseRows.isVisible(index)
+            : manualRows?.isVisible(temporaryRows.get(index)?._temporaryNumber - 1);
         if (!visible) setSearchQuery('', { restore: false });
-        active.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const active = locateRow(index);
+        if (!active) return;
+        const sidebar = domService.el.plSidebar;
+        const distance = baseRows.virtual ? Math.abs(active.getBoundingClientRect().top - sidebar.getBoundingClientRect().top) : 0;
+        active.scrollIntoView({ behavior: jumpBehavior(distance), block: 'center' });
     }
 
     function scrollPlaylistToTop() {
         if (!domService.el.plSidebar) return;
-        domService.el.plSidebar.scrollTo({ top: 0, behavior: 'smooth' });
+        const sidebar = domService.el.plSidebar;
+        sidebar.scrollTo({ top: 0, behavior: jumpBehavior(sidebar.scrollTop) });
     }
 
     function getVisiblePlaylistIndexes() {
         if (!domService.el.plSidebar.classList.contains('show')) return [];
+        if (baseRows.virtual) return baseRows.visible();
         const viewport = domService.el.plSidebar.getBoundingClientRect();
         const indexes = baseRows.visibleIndexes();
         let low = 0, high = indexes.length;

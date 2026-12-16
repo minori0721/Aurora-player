@@ -1,6 +1,5 @@
-import { fmtTime } from '../shared/text.js';
 import { checkAudioSize } from './media.js';
-import { createAudioQualityProbe, describeAudioQualityFromBuffer, parseFlacTagsFromArrayBuffer } from './quality.js';
+import { createAudioQualityProbe, parseFlacTagsFromArrayBuffer } from './quality.js';
 import { extractLyricsText } from '../lyrics/parser.js';
 
 export function createLocalPlayback({
@@ -25,7 +24,6 @@ export function createLocalPlayback({
         const queueRef = queueService.playlist;
         if (existingPlayToken !== null && !playbackService.isPlaybackActionCurrent(existingPlayToken, track)) return;
         const myPlayToken = existingPlayToken === null ? playbackService.beginPlaybackAction() : existingPlayToken;
-        queueService.curIdx = i;
         const load = playbackService.getPlaybackLoad(myPlayToken, track);
         const unlockVersion = playbackService.transportVersion;
         const loopEditVersion = loopService.getLoopEditVersion(track);
@@ -33,7 +31,6 @@ export function createLocalPlayback({
         const isCurrent = () => !failed && queueRef === queueService.playlist && playbackService.isPlaybackActionCurrent(myPlayToken, track);
         playbackService.stopAudio('loading');
         analysisService.resetLoopAnalysisWorkerAudio();
-        playbackService.audioBuffer = null;
         playbackService.resetPlaybackTimeline();
         loopService.resetLoopUI();
         lyricsService.resetTrackLyrics();
@@ -93,11 +90,10 @@ export function createLocalPlayback({
             playbackService.releasePlaybackLoad(load);
             return;
         }
-        prefetchService.prefetchAttempted = false; // 新增：无论怎么切歌，先重置预加载状态
-        queueService.curIdx = i; playlistViewService.ensurePlaylistRenderedAndActive();
+        prefetchService.resetPrefetchAttempt();
+        playlistViewService.ensurePlaylistRenderedAndActive();
         playbackService.setCurrentDownloadTrack(track, myPlayToken, false);
-        metadataService.currentAudioQuality = ''; // 先清除，后面会根据文件信息设置
-        metadataService.pendingQualityInfo = null;
+        metadataService.resetQuality();
 
         contentService.setMainMusicEntityLinks(null);
         domService.el.title.textContent = track.name; domService.el.artist.textContent = "Loading...";
@@ -106,44 +102,14 @@ export function createLocalPlayback({
 
         try {
             checkAudioSize(track.file.size);
-            let ab = null;
-            // 只复用当前队列中身份一致的预加载目标，等待不超过 1 秒，超时立即回退到本地读取。
-            const localPreloadMatches = prefetchService.hasLockedNextPreloadTarget(queueService.playlist, i, track) && prefetchService.nextPreloadKind === 'local';
-            if (localPreloadMatches) {
-                try {
-                    if (prefetchService.hasPreloaded && prefetchService.nextSongRawData) {
-                        // 直接使用
-                    } else if (prefetchService.prefetchInProgress) {
-                        const preloadToken = prefetchService.nextPreloadToken;
-                        const ok = await prefetchService.waitForPrefetchCompletion(prefetchService.LOCAL_PREFETCH_TRIGGER_SEC * 100, preloadToken);
-                        playbackService.assertPlaybackActionCurrent(myPlayToken, track);
-                        if (!ok || !prefetchService.hasPreloaded || !prefetchService.nextSongRawData) {
-                            prefetchService.cancelNextPreload();
-                        }
-                    }
-
-                    const preloaded = prefetchService.takeNextPreloadedRawData(i, track);
-                    if (preloaded?.ab) {
-                        ab = preloaded.ab;
-                        debugService.log('正在复用本地曲目的预取数据', 'success');
-                    } else {
-                        ab = await track.file.arrayBuffer();
-                        playbackService.assertPlaybackActionCurrent(myPlayToken, track);
-                    }
-                } catch (e) {
-                    if (!isCurrent()) return;
-                    if (e.stale || e.message === 'stale') throw e;
-                    debugService.log('本地预取数据复用失败，回退正常读取：' + (e && e.message), 'warn');
-                    prefetchService.cancelNextPreload();
-                    ab = await track.file.arrayBuffer();
-                    playbackService.assertPlaybackActionCurrent(myPlayToken, track);
-                }
-            } else {
+            let ab = await prefetchService.takeLocalPreload(i, track);
+            playbackService.assertPlaybackActionCurrent(myPlayToken, track);
+            if (ab) debugService.log('正在复用本地曲目的预取数据', 'success');
+            else {
                 ab = await track.file.arrayBuffer();
                 playbackService.assertPlaybackActionCurrent(myPlayToken, track);
             }
-            playbackService.assertPlaybackActionCurrent(myPlayToken, track);
-            domService.el.bufferLine.style.width = '30%';
+            domService.el.bufferLine.style.setProperty('--buffered', '30%');
             let meta = null;
             if(track.file.name.toLowerCase().endsWith('.flac')) {
                 debugService.log("检测到 FLAC，正在解析文件元数据…");
@@ -154,11 +120,6 @@ export function createLocalPlayback({
                     meta.fileSize = track.file.size;
                 } else coversService.setMainCover();
             } else {
-                // 对于MP3等文件，计算比特率
-                const fileSize = track.file.size;
-                const ext = track.file.name.split('.').pop().toUpperCase();
-                metadataService.pendingQualityInfo = { size: fileSize, ext: ext, fileName: track.file.name };
-
                 jsmediatags.read(track.file, {
                     onSuccess: (tag) => {
                         if (!playbackService.isPlaybackActionCurrent(myPlayToken, track)) return;
@@ -167,9 +128,7 @@ export function createLocalPlayback({
                             artist: tag.tags.artist,
                             album: tag.tags.album,
                             lyrics: extractLyricsText(tag.tags.lyrics) || extractLyricsText(tag.tags.USLT?.data),
-                            picture: tag.tags.picture,
-                            fileSize: fileSize,
-                            fileExt: ext
+                            picture: tag.tags.picture
                         };
                         metadataService.applyMetadata(c, "ID3", isCurrent, lyricSession);
                     },
@@ -182,28 +141,15 @@ export function createLocalPlayback({
             }
             if(meta) metadataService.applyMetadata(meta, "Native", isCurrent, lyricSession);
 
-            domService.el.bufferLine.style.width = '60%';
+            domService.el.bufferLine.style.setProperty('--buffered', '60%');
             const localQualityProbe = createAudioQualityProbe(ab, track.file.name, { type: track.file.name.split('.').pop().toLowerCase(), size: track.file.size });
             const decodedBuffer = await playbackService.decodePlaybackLoad(load, ab, 0, localQualityProbe);
             playbackService.assertPlaybackActionCurrent(myPlayToken, track);
-            playbackService.audioBuffer = decodedBuffer;
-            domService.el.bufferLine.style.width = '100%';
-            playbackService.playbackState.duration = playbackService.audioBuffer.duration;
-            domService.el.totalTime.textContent = fmtTime(playbackService.playbackState.duration);
+            playbackService.commitDecodedAudio(myPlayToken, decodedBuffer);
+            domService.el.bufferLine.style.setProperty('--buffered', '100%');
 
-            // 根据不同格式计算并显示音质信息
-            if (metadataService.pendingQualityInfo && playbackService.playbackState.duration > 0) {
-                const ext = metadataService.pendingQualityInfo.ext;
-                const localQuality = describeAudioQualityFromBuffer(
-                    ab,
-                    metadataService.pendingQualityInfo.fileName || '',
-                    playbackService.audioBuffer,
-                    { type: ext.toLowerCase(), size: metadataService.pendingQualityInfo.size, _qualityProbe: localQualityProbe }
-                );
-                metadataService.currentAudioQuality = localQuality.label;
-                debugService.log(`音质：${metadataService.currentAudioQuality}`);
-                metadataService.pendingQualityInfo = null;
-            }
+            metadataService.setLocalQuality(track.file, ab, decodedBuffer, localQualityProbe);
+            debugService.log(`音质：${metadataService.currentAudioQuality}`);
 
             if(domService.el.artist.textContent === "Loading...") domService.el.artist.textContent = "Ready";
             if (loopService.getLoopEditVersion(track) === loopEditVersion) loopService.applySliLoopForTrack(track, myPlayToken);
@@ -217,8 +163,7 @@ export function createLocalPlayback({
             failed = true;
             lyricsService.cancelLocalLyricSession();
             coversService.setMainCover();
-            metadataService.pendingQualityInfo = null;
-            domService.el.bufferLine.style.width = '0%';
+            domService.el.bufferLine.style.setProperty('--buffered', '0%');
             domService.el.artist.textContent = '无法播放';
             lyricsService.showLyricStatus(e?.message || String(e));
             playbackService.setPlaybackStatus('error', { error: e?.message || String(e) });

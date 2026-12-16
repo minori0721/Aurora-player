@@ -10,12 +10,28 @@ beforeEach(() => {
     Object.defineProperty(globalThis, 'navigator', { value: { mediaSession: {} }, configurable: true });
 });
 
+test('account changes cancel a pending online load but leave playing transport alone', () => {
+    const { player } = fixture();
+    const controller = player.beginLoadRequest();
+    player.setPlaybackStatus('loading');
+    player.cancelAccountLoad();
+    assert.equal(controller.signal.aborted, true);
+    const next = player.beginLoadRequest();
+    player.releaseLoadRequest(controller);
+    player.cancelAccountLoad();
+    assert.equal(next.signal.aborted, true);
+    assert.equal(player.playbackState.status, 'paused');
+    player.setPlaybackStatus('playing');
+    player.cancelAccountLoad();
+    assert.equal(player.playbackState.status, 'playing');
+});
+
 function fixture() {
     const el = Object.fromEntries(['coverWrap', 'loadTip', 'playBtn', 'currTime', 'totalTime', 'bufferLine'].map(name => [name, new FakeElement()]));
     const queue = withBaseQueue({ playlist: [{ name: 'first' }, { name: 'second' }], curIdx: 0, playMode: 0, playlistPendingAdvance: false, handleNext() {} });
     const loop = { loopState: { active: false } };
     const player = createPlayback({
-        dom: { el }, queue, loop, download: {},
+        dom: { el }, queue, loop, download: { setCurrentTrack() {} },
         analysis: { cancelPreviewTimer() {}, cancelLoopAnalysisRun() {} },
         controls: { cancelProgressDrag() {}, syncToolbarVisibility() {} }, lyrics: { cancelLocalLyricSession() {}, syncWordLyricPlayback() {} },
         content: { updateMusicMiniPlayer() {} }, onlinePlaylist: { currentPlaylistData: null },
@@ -24,6 +40,19 @@ function fixture() {
     player.initialize();
     return { player, queue, loop, audio: FakeAudioContext.instances.at(-1) };
 }
+
+test('playback state is a stable live read-only view and stale decodes cannot commit', () => {
+    const { player, audio } = fixture();
+    const view = player.playbackState;
+    const old = player.beginPlaybackAction();
+    const current = player.beginPlaybackAction();
+    assert.throws(() => player.commitDecodedAudio(old, audio.decoded), { stale: true });
+    assert.equal(player.audioBuffer, null);
+    player.commitDecodedAudio(current, audio.decoded);
+    assert.equal(view.duration, audio.decoded.duration);
+    assert.throws(() => { view.duration = 0; }, TypeError);
+    assert.equal(view, player.playbackState);
+});
 
 test('invalid internal playback status rejects without rewriting the current state', () => {
     const { player } = fixture();
@@ -53,7 +82,7 @@ test('cloud can borrow only the current identical encoded file and never retains
 
 test('temporary audition uses the same PCM but its own loop clock, and normal playback restores the configured loop', () => {
     const { player, audio, loop } = fixture();
-    player.audioBuffer = audio.decoded; player.playbackState.duration = audio.decoded.duration;
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     loop.loopState = { active: true, start: 2, end: 8 };
     const decoded = player.audioBuffer;
     assert.equal(player.startLoopPreview(4, 12), true);
@@ -70,14 +99,14 @@ test('temporary audition uses the same PCM but its own loop clock, and normal pl
 
 test('invalid auditions retain the current source and pause discards the temporary loop', () => {
     const { player, audio, loop } = fixture();
-    player.audioBuffer = audio.decoded; player.playbackState.duration = audio.decoded.duration;
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     player.startAudio(2); const original = player.sourceNode;
     for (const range of [[NaN, 12], [-1, 12], [12, 4], [1, audio.decoded.duration + 1]]) {
         assert.equal(player.startLoopPreview(...range), false);
         assert.equal(player.sourceNode, original);
     }
     player.startLoopPreview(4, 12);
-    player.playbackState.pauseTime = player.getCurrentTime(); player.stopAudio('paused');
+    player.requestPlaybackPause();
     assert.equal(player.getActiveCustomLoop(), null);
     player.startAudio(player.playbackState.pauseTime);
     assert.equal(player.sourceNode.loop, false); assert.equal(loop.loopState.active, false);
@@ -85,7 +114,7 @@ test('invalid auditions retain the current source and pause discards the tempora
 
 test('an interrupted audition pauses without advancing the queue or restarting the permanent loop', () => {
     const { player, audio, loop, queue } = fixture();
-    player.audioBuffer = audio.decoded; player.playbackState.duration = audio.decoded.duration;
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     loop.loopState = { active: true, start: 2, end: 8 };
     let advanced = 0; queue.handleNext = () => { advanced++; };
     player.startLoopPreview(4, 12); const source = player.sourceNode, count = audio.sources.length;
@@ -106,8 +135,7 @@ test('direct complete playback checks decoded memory before entering the browser
 test('pause during loading retains download and compressed data until resume', async () => {
     const { player, audio } = fixture();
     const token = player.beginPlaybackAction(), load = player.getPlaybackLoad(token);
-    const controller = new AbortController();
-    player.currentAbortController = controller;
+    const controller = player.beginLoadRequest();
     player.requestPlaybackPause();
     const compressed = new ArrayBuffer(16);
     const decode = player.decodePlaybackLoad(load, compressed, 60);
@@ -118,7 +146,7 @@ test('pause during loading retains download and compressed data until resume', a
     const decoded = await decode;
     assert.equal(audio.decodeCalls.length, 1);
     assert.equal(audio.decodeCalls[0], compressed);
-    player.audioBuffer = decoded;
+    player.commitDecodedAudio(player._currentPlayActionToken, decoded);
     player.finishPlaybackLoad(load);
     assert.equal(player.playbackState.status, 'playing');
 });
@@ -143,7 +171,7 @@ test('pause during decode stays paused after decode and resume reuses AudioBuffe
     const decode = player.decodePlaybackLoad(load, new ArrayBuffer(16), 60);
     player.requestPlaybackPause();
     finish(audio.decoded);
-    player.audioBuffer = await decode;
+    player.commitDecodedAudio(player._currentPlayActionToken, await decode);
     player.finishPlaybackLoad(load);
     assert.equal(player.playbackState.status, 'paused');
     await player.requestPlaybackPlay();
@@ -153,8 +181,7 @@ test('pause during decode stays paused after decode and resume reuses AudioBuffe
 
 test('single-track and custom loop keep sample-level Web Audio loop configuration', () => {
     const { player, queue, loop, audio } = fixture();
-    player.audioBuffer = audio.decoded;
-    player.playbackState.duration = 120;
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     queue.playMode = 2;
     player.startAudio(125);
     assert.equal(player.sourceNode.loop, true);
@@ -175,7 +202,7 @@ test('single-track and custom loop keep sample-level Web Audio loop configuratio
 test('repeated play requests share the pending unlock and stale unlock cannot restart audio', async () => {
     const { player, audio, queue } = fixture();
     player.beginPlaybackAction();
-    player.audioBuffer = audio.decoded;
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     audio.state = 'suspended';
     let unlock;
     audio.resumeHook = () => new Promise(resolve => { unlock = () => { audio.state = 'running'; resolve(); }; });
@@ -195,8 +222,7 @@ test('system media controls follow PCM single-loop wrap, pause, seek zero and re
         setPositionState: state => positions.push(state) };
     const { player, queue, audio } = fixture();
     t.after(() => player.stopAudio('idle'));
-    player.audioBuffer = audio.decoded;
-    player.playbackState.duration = 120;
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     queue.playMode = 2;
     player.startAudio(119.5);
     const loopingSource = player.sourceNode;
@@ -226,8 +252,7 @@ test('system seeks retain custom A/B loop normalization and report its actual re
         setPositionState: state => positions.push(state) };
     const { player, loop, audio } = fixture();
     t.after(() => player.stopAudio('idle'));
-    player.audioBuffer = audio.decoded;
-    player.playbackState.duration = 120;
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     loop.loopState = { active: true, start: 10, end: 100 };
     player.startAudio(20);
     handlers.get('seekto')({ seekTime: 110 });

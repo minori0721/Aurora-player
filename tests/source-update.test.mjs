@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mp3Fixture } from './helpers/mp3.mjs';
-import { planSourceUpdate, probeSource, renderSourceCatalog, runSourceAudit, formatSourceReport } from '../scripts/update-match-sources.mjs';
+import { planSourceUpdate, probeSource, renderSourceCatalog, runSourceAudit, formatSourceReport, summarizeSources } from '../scripts/update-match-sources.mjs';
+
+test('source latency uses both middle successes and the exact slow threshold', () => {
+    const summary = times => summarizeSources(['a'], times.map(elapsedMs =>
+        ({ source: 'a', elapsedMs, ok: elapsedMs !== null, format: 'mp3' })))[0];
+    assert.equal(summary([null]).medianMs, null);
+    assert.equal(summary([5000, 200, 100]).medianMs, 200);
+    const even = summary([100, 5100, null, 200, 5200]);
+    assert.equal(even.medianMs, 2650);
+    assert.equal(even.slow, false);
+    assert.equal(summary([4999, 5001]).slow, true);
+});
 
 const orders = names => Object.fromEntries(['balanced', 'lossless', 'hires'].map(profile => [profile, [...names, null]]));
 const rows = (source, format, extra = {}) => Array.from({ length: 3 }, (_, i) => ({ source, id: i + 1,

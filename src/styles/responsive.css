@@ -162,13 +162,24 @@
     .bottom-sheet-collapsed .panel-title { border-bottom: 0; }
     /* 保留内边距，避免收拢时改变滚动范围而丢失正文位置。 */
     .bottom-sheet-collapsed .bottom-sheet-body { visibility: hidden; overflow: hidden; }
+    .bottom-sheet-settling.bottom-sheet-collapsed .bottom-sheet-body { transition: visibility 0s 180ms; }
     :is(#analyze-panel, #loop-panel).bottom-sheet-dragging { transition: none; user-select: none; }
     :is(#analyze-panel, #loop-panel).bottom-sheet-settling { transition: height 180ms ease-out, transform 300ms cubic-bezier(.19, 1, .22, 1); }
 
     .playlist-sidebar {
         width: 100%; max-width: 100%;
+        /* The full-screen drawer can borrow the cover palette without sampling the moving player. */
+        background: linear-gradient(var(--glass-strong), var(--glass-strong)),
+            linear-gradient(135deg, var(--bg-1), var(--bg-2));
+        -webkit-backdrop-filter: none; backdrop-filter: none;
+        transition: transform 240ms cubic-bezier(.4,0,1,1);
         padding: 60px 15px 15px 15px;
         box-sizing: border-box;
+    }
+
+    .playlist-sidebar.show { transition: transform 320ms var(--motion-enter); }
+    @starting-style {
+        .playlist-sidebar.show { transform: translateX(100%); }
     }
 
     #debug-console {

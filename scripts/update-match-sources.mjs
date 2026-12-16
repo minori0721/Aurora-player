@@ -147,7 +147,8 @@ export function summarizeSources(available, rows) {
         const attempts = rows.filter(row => row.source === source);
         const successes = attempts.filter(row => row.ok);
         const times = successes.map(row => row.elapsedMs).sort((a, b) => a - b);
-        const medianMs = times.length ? times[Math.floor(times.length / 2)] : null;
+        const middle = Math.floor(times.length / 2);
+        const medianMs = !times.length ? null : times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2;
         return { source, attempts: attempts.length, successes: successes.length,
             mp3: successes.filter(row => row.format === 'mp3').length,
             flac: successes.filter(row => row.format === 'flac').length,

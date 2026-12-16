@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTransfer } from '../src/audio/transfer.js';
+import { createMetadata } from '../src/audio/metadata.js';
 import { createOnlinePlayback } from '../src/audio/online.js';
 import { describeAudioQualityFromInfo, parseFlacStreamInfoFromBuffer } from '../src/audio/quality.js';
 import { FakeElement } from './helpers/host.mjs';
@@ -121,6 +122,11 @@ test('header/body stalls and cancellation are bounded and do not retry', async t
 function onlineFixture({ type = 'flac', header = async () => flacHeader(), preloaded = null, br = 320000, fetchLyrics = async () => {} } = {}) {
     let token = 0, options, headerCalls = 0, fullCalls = 0, starts = 0;
     const tags = [], errors = [], logs = [];
+    const resolver = { getNeteaseMatchStrategy() {}, resolveNeteaseAudioUrlWithTimeout: async () => resolved };
+    const transfer = {
+        async fetchAudioHeader(url, request) { headerCalls++; return header(url, request); },
+        fetchAudioDataWithFallback() { fullCalls++; throw new Error('Unexpected full download'); }
+    };
     const resolved = { candidates: [`https://cdn.test/a.${type}`], audioInfo: { type, sr: 44100, br } };
     const playback = {
         get _currentPlayActionToken() { return token; }, playbackPreference: 'stream', playbackWantsPlay: true,
@@ -128,32 +134,98 @@ function onlineFixture({ type = 'flac', header = async () => flacHeader(), prelo
         beginPlaybackAction() { this.currentAbortController?.abort(); return ++token; }, getPlaybackLoad: () => ({}),
         assertPlaybackActionCurrent(value) { if (value !== token) throw Object.assign(new Error('stale'), { stale: true }); },
         isPlaybackActionCurrent: value => value === token, stopAudio() {}, resetPlaybackTimeline() {},
+        beginLoadRequest() { return this.currentAbortController = new AbortController(); },
+        releaseLoadRequest(controller) { if (this.currentAbortController === controller) this.currentAbortController = null; },
         unlockAudioContext: async () => true, setCurrentDownloadTrack() {},
+        beginMetadataRequest() { return new AbortController(); }, releaseMetadataRequest() { return true; },
         async prepareStream(load, config) { options = config; this.isStreaming = true; },
         finishPlaybackLoad() { starts++; }, setPlaybackStatus(status) { if (status === 'error') errors.push(status); }, releasePlaybackLoad() {}
     };
-    const prefetch = { nextPreloadKind: preloaded ? 'netease' : 'none', nextPreloadIndex: 0, nextPreloadSongId: 1,
-        hasPreloaded: !!preloaded, nextSongRawData: preloaded, nextSongPreloadMeta: { ...resolved, audioUrl: resolved.candidates[0] },
-        isNextPreloadCompatible: () => !!preloaded, isNextPreloadSnapshotCurrent: () => true,
-        takeNextPreloadedRawData: () => ({ ab: preloaded, ...resolved, audioUrl: resolved.candidates[0] }),
+    const prefetch = { beginOnlineTrack: () => ({ urlRefreshUsed: false, stallRecoveryUsed: false }),
         takeNeteasePreload: async () => preloaded ? { ab: preloaded, ...resolved, audioUrl: resolved.candidates[0] } : null,
         prewarmNextNeteaseSongUrl() {}, prefetchUpcomingNeteaseDetails() {} };
     const auth = { neteaseCookie: '', authGeneration: 0, neteaseQuality: 'lossless' };
-    const metadata = { updateMediaSession() {} };
+    const metadata = createMetadata({ lyrics: { setArtistTag(source, label) { tags.push(label); } } });
+    metadata.updateMediaSession = () => {};
     const online = createOnlinePlayback({ playback, prefetch, auth, metadata,
         queue: { playlist: [{ songId: 1 }], curIdx: 0, playMode: 0 },
         dom: { el: Object.fromEntries(['title', 'img', 'lyricBox'].map(key => [key, new FakeElement()])) },
         analysis: { resetLoopAnalysisWorkerAudio() {} }, loop: { resetLoopUI() {} }, covers: { setMainCover() {} },
         content: { setMainMusicEntityLinks() {} }, debug: { log(message) { logs.push(message); } },
         lyrics: { resetTrackLyrics() {}, showLyricStatus() {}, takePrefetchedLyric() {}, fetchLyricById: fetchLyrics, setArtistTag(source, label) { tags.push(label); } },
-        resolver: { getNeteaseMatchStrategy() {}, resolveNeteaseAudioUrlWithTimeout: async () => resolved },
-        transfer: { async fetchAudioHeader(url, request) { headerCalls++; return header(url, request); },
-            fetchAudioDataWithFallback() { fullCalls++; throw new Error('Unexpected full download'); } }
+        resolver, transfer
     });
     const start = () => online.playNeteaseSong({ id: 1, name: 'Test', ar: [], al: { picUrl: 'https://cdn.test/cover.jpg' } });
-    return { start, playback, auth, metadata, tags, errors, logs, resolved, get options() { return options; },
+    return { start, playback, auth, metadata, tags, errors, logs, resolved, resolver, transfer, get options() { return options; },
         get headerCalls() { return headerCalls; }, get fullCalls() { return fullCalls; }, get starts() { return starts; } };
 }
+
+test('stream promotion resolves with the current account after login or logout and rejects stale results', async () => {
+    const f = onlineFixture({ preloaded: flacHeader() });
+    await f.start();
+    const calls = [];
+    f.playback.playbackState = { duration: 12 };
+    f.playback.decodePlaybackLoad = async () => ({ duration: 12, sampleRate: 44100 });
+    f.resolver.invalidateNeteaseResolvedAudioCache = async () => {};
+    f.resolver.resolveNeteaseAudioUrlWithTimeout = async (id, cookie, level) => {
+        calls.push([id, cookie, level]);
+        return { ...f.resolved, candidates: ['https://cdn.test/new.flac'] };
+    };
+    f.transfer.fetchAudioDataWithFallback = async ([audioUrl]) => {
+        assert.equal(audioUrl, 'https://cdn.test/new.flac');
+        return { audioUrl, buffer: flacHeader() };
+    };
+    Object.assign(f.auth, { authGeneration: 1, neteaseCookie: 'mock', neteaseQuality: 'hires' });
+    assert.equal(f.options.peekEncoded(), null);
+    const first = await f.options.loadComplete();
+    f.options.onComplete(first);
+    Object.assign(f.auth, { authGeneration: 2, neteaseCookie: '' });
+    assert.throws(() => f.options.onComplete(first), /账号状态/);
+    f.options.onComplete(await f.options.loadComplete({ retry: true }));
+    assert.deepEqual(calls, [[1, 'mock', 'hires'], [1, '', 'hires']]);
+    assert.equal(f.starts, 1);
+    f.transfer.fetchAudioDataWithFallback = async () => {
+        f.auth.authGeneration++;
+        return { audioUrl: 'https://cdn.test/new.flac', buffer: flacHeader() };
+    };
+    await assert.rejects(f.options.loadComplete(), /账号状态/);
+});
+
+test('a new loop preparation can refresh again after a failed replacement URL', async () => {
+    const f = onlineFixture();
+    await f.start();
+    f.playback.playbackState = { duration: 12 };
+    f.playback.decodePlaybackLoad = async () => ({ duration: 12, sampleRate: 44100 });
+    let refreshes = 0;
+    const urls = [];
+    f.resolver.invalidateNeteaseResolvedAudioCache = async () => {};
+    f.resolver.resolveNeteaseAudioUrlWithTimeout = async () => ({
+        ...f.resolved, candidates: ['fresh-' + ++refreshes]
+    });
+    f.transfer.fetchAudioDataWithFallback = async ([audioUrl]) => {
+        urls.push(audioUrl);
+        if (audioUrl === f.resolved.candidates[0]) throw Object.assign(new Error('expired'), { status: 403 });
+        if (audioUrl === 'fresh-1') throw new Error('temporary');
+        return { audioUrl, buffer: flacHeader() };
+    };
+    await assert.rejects(f.options.loadComplete(), /temporary/);
+    await f.options.loadComplete();
+    assert.deepEqual(urls, [f.resolved.candidates[0], 'fresh-1', 'fresh-2']);
+});
+
+test('a stalled preparation retries only once per attempt', async () => {
+    const f = onlineFixture();
+    await f.start();
+    let calls = 0;
+    f.transfer.fetchAudioDataWithFallback = async () => {
+        calls++;
+        throw Object.assign(new Error('stall'), { code: 'AUDIO_STALLED' });
+    };
+    await assert.rejects(f.options.loadComplete(), /stall/);
+    assert.equal(calls, 2);
+    await assert.rejects(f.options.loadComplete(), /stall/);
+    assert.equal(calls, 4);
+});
 
 test('stream resource never retains a failed download between preparations', async () => {
     const f = onlineFixture();
@@ -245,8 +317,8 @@ test('a late probe cannot overwrite a different track, auth generation or comple
         if (kind === 'track') f.playback.beginPlaybackAction();
         else if (kind === 'auth') f.auth.authGeneration++;
         else f.playback.audioBuffer = { duration: 120 };
-        f.metadata.currentAudioQuality = 'newer quality';
+        f.metadata.setDecodedQuality({ label: 'newer quality' });
         finish(flacHeader()); await tick();
-        assert.equal(f.metadata.currentAudioQuality, 'newer quality'); assert.equal(f.tags.length, 1);
+        assert.equal(f.metadata.currentAudioQuality, 'newer quality'); assert.equal(f.tags.length, 2);
     }
 });

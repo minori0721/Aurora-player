@@ -15,32 +15,30 @@ export function createPanels({
     })]));
     let lastSheetId = null;
     const floatingPanels = new Map([
-        ['playlist-sidebar', 'toggle-list', 400], ['loop-panel', 'toggle-loop-panel', 300],
-        ['analyze-panel', 'toggle-analyze', 300], ['vol-popup', 'vol-btn', 300],
-        ['advanced-menu', 'toggle-advanced', 200]
-    ].map(([id, triggerId, duration]) => {
+        ['playlist-sidebar', 'toggle-list'], ['loop-panel', 'toggle-loop-panel'],
+        ['analyze-panel', 'toggle-analyze'], ['vol-popup', 'vol-btn'],
+        ['advanced-menu', 'toggle-advanced']
+    ].map(([id, triggerId]) => {
         const panel = document.getElementById(id);
         panel.hidden = true;
         panel.inert = true;
         panel.setAttribute('aria-hidden', 'true');
         document.getElementById(triggerId)?.setAttribute('aria-expanded', 'false');
-        return [id, { panel, triggerId, duration, open: false, timer: 0, frame: 0, finish: null }];
+        return [id, { panel, triggerId, open: false, frame: 0, exit: null }];
     }));
 
     function setFloatingPanel(id, open) {
         const state = floatingPanels.get(id);
         if (!state) return false;
-        const { panel, triggerId, duration } = state;
+        const { panel, triggerId } = state;
         open = Boolean(open);
         if (open && sheets.has(id)) {
             lastSheetId = id;
             if (compact.matches) hideOtherSheets(id);
         }
-        clearTimeout(state.timer);
         cancelAnimationFrame(state.frame);
-        state.timer = state.frame = 0;
-        if (state.finish) panel.removeEventListener('transitionend', state.finish);
-        state.finish = null;
+        state.frame = 0;
+        state.exit = null;
         state.open = open;
         const setInteractive = node => {
             const saved = modalController.inertState.find(entry => entry[0] === node);
@@ -48,7 +46,7 @@ export function createPanels({
             node.inert = saved ? true : !open;
         };
         setInteractive(panel);
-        panel.setAttribute('aria-hidden', String(!open));
+        if (open) panel.setAttribute('aria-hidden', 'false');
         document.getElementById(triggerId)?.setAttribute('aria-expanded', String(open));
         const fab = id === 'playlist-sidebar' ? document.getElementById('playlist-fab-group') : null;
         if (fab) setInteractive(fab);
@@ -57,7 +55,8 @@ export function createPanels({
             panel.hidden = false;
             sheets.get(id)?.setOpen(true);
             if (fab) fab.hidden = false;
-            if (wasHidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            const cssEntry = id === 'playlist-sidebar' && compact.matches && 'CSSStartingStyleRule' in window;
+            if (wasHidden && !cssEntry && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
                 // Establish the closed pose before starting the entry transition.
                 void panel.offsetWidth;
                 state.frame = requestAnimationFrame(() => {
@@ -76,25 +75,20 @@ export function createPanels({
                 if (trigger?.getClientRects().length) trigger.focus({ preventScroll: true });
                 else document.getElementById('toggle-advanced')?.focus({ preventScroll: true });
             }
+            panel.setAttribute('aria-hidden', 'true');
             panel.classList.remove('show');
             if (id === 'playlist-sidebar') playlistViewService.pausePlaylistCovers();
-            const finish = event => {
-                if (event && (event.target !== panel || event.propertyName !== 'transform')) return;
-                if (state.open) return;
-                clearTimeout(state.timer);
-                state.timer = 0;
+            // Only the current exit may hide the panel, even after close/open/close.
+            const exit = panel.getAnimations?.().find(animation => animation.transitionProperty === 'transform');
+            state.exit = exit;
+            const finish = () => {
+                if (state.open || state.exit !== exit) return;
+                state.exit = null;
                 panel.hidden = true;
                 if (fab) fab.hidden = true;
-                panel.removeEventListener('transitionend', finish);
-                state.finish = null;
             };
-            if (panel.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
-            else {
-                state.finish = finish;
-                panel.addEventListener('transitionend', finish);
-                // Detached elements and background tabs may not deliver transitionend.
-                state.timer = setTimeout(finish, duration + 80);
-            }
+            if (exit) exit.finished.then(finish, finish);
+            else finish();
         }
         return open;
     }
@@ -128,9 +122,11 @@ export function createPanels({
                 node.inert = true;
             });
             overlay.style.display = overlay === domService.downloadModal ? 'flex' : '';
+            overlay.inert = false;
             overlay.classList.add('show');
             overlay.setAttribute('aria-hidden', 'false');
             requestAnimationFrame(() => {
+                if (this.active !== overlay) return;
                 const focusable = this.getFocusable(overlay);
                 (focusable[0] || overlay.querySelector('[role="dialog"]') || overlay).focus({ preventScroll: true });
             });
@@ -142,9 +138,6 @@ export function createPanels({
                 if (overlay === domService.downloadModal) overlay.style.display = 'none';
                 return;
             }
-            overlay.classList.remove('show');
-            overlay.setAttribute('aria-hidden', 'true');
-            if (overlay === domService.downloadModal) overlay.style.display = 'none';
             this.inertState.forEach(([node, previous]) => { node.inert = previous; });
             this.inertState = [];
             const focusTarget = this.previousFocus;
@@ -153,6 +146,11 @@ export function createPanels({
             this.previousFocus = null;
             controlsService.syncToolbarVisibility();
             if (restoreFocus && focusTarget?.isConnected) focusTarget.focus({ preventScroll: true });
+            if (overlay.contains(document.activeElement)) document.activeElement.blur();
+            overlay.inert = true;
+            overlay.setAttribute('aria-hidden', 'true');
+            overlay.classList.remove('show');
+            if (overlay === domService.downloadModal) overlay.style.display = 'none';
         },
         getFocusable(overlay) {
             return Array.from(overlay.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'))

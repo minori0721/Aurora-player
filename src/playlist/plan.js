@@ -131,7 +131,7 @@ export class PlaybackPlan {
         return this.indexOf(this.shuffle.pool.at(-1));
     }
 
-    nextIndex(mode = 0, lockedIndex = null, random = Math.random) {
+    nextIndex(mode = 0, random = Math.random) {
         const next = this.forward.at(-1) || this.pending[0];
         if (next) return this.indexOf(next);
         if (!this.base.length) return null;

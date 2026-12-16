@@ -400,8 +400,7 @@ export function createAnalysis({
             previewSession = null;
             if (!playbackService.isPlaybackActionCurrent(token) || queueService.playlist[queueService.curIdx] !== track
                 || playbackService.sourceNode !== source || playbackService.transportVersion !== version) return;
-            playbackService.playbackState.pauseTime = playbackService.getCurrentTime();
-            playbackService.stopAudio('paused');
+            playbackService.requestPlaybackPause();
         }, durationMs);
     }
 

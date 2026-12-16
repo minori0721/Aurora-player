@@ -1,6 +1,20 @@
 /* 下载模态样式 */
 .download-modal { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,0.45); z-index: 10000; }
 .download-modal.show { display: flex; }
+.download-modal, .netease-panel {
+    opacity: 0;
+    transition: opacity var(--motion-feedback) ease-in, display var(--motion-feedback) allow-discrete;
+}
+.download-modal.show, .netease-panel.show { opacity: 1; transition: none; }
+.download-modal.show { animation: music-panel-backdrop-in var(--motion-feedback) ease-out; }
+.download-modal.show > .download-panel {
+    --music-enter-offset: 8px;
+    animation: music-panel-in var(--motion-dialog) var(--motion-enter);
+}
+.download-modal:not(.show) > .download-panel, .netease-panel:not(.show) > .netease-content {
+    transform: translateY(6px);
+    transition: transform var(--motion-feedback) ease-in;
+}
 .download-panel { width: 480px; max-width: 92%; background: var(--glass-strong); border: 1px solid var(--border); padding: 16px; border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,0.4); }
 .download-header { display:flex; align-items:center; justify-content:space-between; font-weight:700; font-size:1rem; margin-bottom:6px }
 .download-panel .panel-close { display:inline-block; background:none; border:none; font-size:1.4rem; cursor:pointer; color:var(--text-sub) }
@@ -17,8 +31,9 @@
 
 @media (prefers-reduced-motion: reduce) {
     body { animation: none !important; background-position: 50% 50%; }
+    .download-modal.show, .download-modal.show > .download-panel { animation: none; }
     .cover-wrapper.playing .default-disc, .yrc-char { animation: none !important; }
-    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
+    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; transition-delay: 0s !important; }
 }
 
 /* 高级菜单 */
@@ -30,19 +45,23 @@
     box-shadow: 0 10px 30px rgba(0,0,0,0.15);
     width: 232px; max-width: calc(100vw - 24px); padding: 8px 0;
     max-height: calc(100dvh - 90px); overflow-y: auto;
-    opacity: 0; pointer-events: none; transform: translateY(-10px);
-    transition: opacity 0.2s ease, transform 0.2s ease;
+    opacity: 0; pointer-events: none; transform-origin: top right;
+    transform: translateY(-6px) scale(.98);
+    transition: opacity var(--motion-feedback) ease-in, transform var(--motion-feedback) ease-in;
     z-index: 9999;
 }
-.advanced-menu.show { opacity: 1; pointer-events: all; transform: translateY(0); }
+.advanced-menu.show {
+    opacity: 1; pointer-events: all; transform: none;
+    transition: opacity var(--motion-feedback) ease-out, transform 180ms var(--motion-enter);
+}
 .advanced-menu-item {
     display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 10px 15px;
     background: none; border: none; text-align: left;
     font-size: 0.85rem; color: var(--text-main); cursor: pointer;
-    transition: background 0.15s;
+    transition: background-color var(--motion-feedback);
 }
 .advanced-menu-item:hover { background: rgba(0,0,0,0.05); }
-.advanced-menu-item:active { background: rgba(0,0,0,0.1); }
+.advanced-menu-item:active { transition-duration: var(--motion-press); background: rgba(0,0,0,0.1); }
 .advanced-menu-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 20px; width: 20px; height: 20px; line-height: 1; }
 .advanced-menu-text { white-space: nowrap; }
 .advanced-menu-icon .tool-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -143,15 +162,11 @@ label.advanced-setting { cursor: pointer; }
 @media screen and (min-width: 901px) {
     .panel-float, .playlist-sidebar {
         transform-origin: top right; opacity: 0; visibility: hidden; pointer-events: none;
-    }
-    .panel-float {
-        transition: transform 0.3s cubic-bezier(0.19, 1, 0.22, 1), opacity 0.2s ease, visibility 0s linear 0.3s;
-    }
-    .playlist-sidebar {
-        transition: transform 0.4s ease, opacity 0.22s ease, visibility 0s linear 0.4s;
+        transition: transform var(--motion-panel-out) ease-in, opacity var(--motion-feedback) ease-in, visibility 0s linear var(--motion-panel-out);
     }
     .panel-float:not(.show), #analyze-panel:not(.show), .playlist-sidebar:not(.show) { transform: scale(0.98); }
     .panel-float.show, .playlist-sidebar.show {
-        transform: scale(1); opacity: 1; visibility: visible; pointer-events: auto; transition-delay: 0s;
+        transform: scale(1); opacity: 1; visibility: visible; pointer-events: auto;
+        transition: transform var(--motion-panel-in) var(--motion-enter), opacity var(--motion-panel-out) ease-out;
     }
 }

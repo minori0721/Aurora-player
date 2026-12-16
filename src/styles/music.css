@@ -1,6 +1,6 @@
 /* 网易云搜索面板 */
 .netease-panel {
-    --music-enter-offset: 12px; --music-enter-duration: 220ms;
+    --music-enter-offset: 12px; --music-enter-duration: var(--motion-dialog);
     position: fixed; top: 0; left: 0; right: 0; bottom: 0;
     z-index: 200; overflow: hidden;
     display: none; justify-content: center; align-items: center;
@@ -10,9 +10,9 @@
     background: rgba(0,0,0,0.5); pointer-events: none;
 }
 .netease-panel.show { display: flex; }
-.netease-panel.show::before { animation: music-panel-backdrop-in 160ms ease-out; }
+.netease-panel.show::before { animation: music-panel-backdrop-in var(--motion-feedback) ease-out; }
 .netease-panel.show > .netease-content {
-    animation: music-panel-in var(--music-enter-duration) cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation: music-panel-in var(--music-enter-duration) var(--motion-enter);
 }
 @keyframes music-panel-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes music-panel-in {
@@ -81,7 +81,7 @@
 }
 .netease-item {
     cursor: pointer; border-bottom: 1px solid rgba(0,0,0,0.05);
-    display: flex; align-items: center; gap: 12px; transition: 0.15s;
+    display: flex; align-items: center; gap: 12px; transition: background-color var(--motion-feedback);
 }
 .netease-item:hover { background: rgba(0,0,0,0.05); }
 .music-song-menu { position: relative; flex: 0 0 44px; }
@@ -127,7 +127,7 @@
     width: 44px; height: 44px; border-radius: 50%;
     background: transparent; color: var(--accent); border: none;
     cursor: pointer; display: flex; align-items: center; justify-content: center;
-    flex-shrink: 0; transition: 0.15s;
+    flex-shrink: 0; transition: background-color var(--motion-feedback), transform var(--motion-release) var(--motion-enter);
 }
 .netease-item:hover .netease-item-play { opacity: 1; }
 .netease-item-play:hover { background: rgba(41,128,185,.08); }
@@ -285,10 +285,12 @@
     width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%;
     display: inline-flex; align-items: center; justify-content: center;
     background: transparent; color: var(--text-main); cursor: pointer;
-    font-size: 1.2rem; line-height: 1; transition: background-color 0.18s ease, transform 0.18s ease;
+    font-size: 1.2rem; line-height: 1; transition: background-color var(--motion-feedback), transform var(--motion-release) var(--motion-enter);
 }
 .netease-nav-btn:hover, .netease-close:hover { background: rgba(0,0,0,0.07); }
-.netease-nav-btn:active, .netease-close:active { transform: scale(0.94); }
+.netease-nav-btn:active, .netease-close:active, .netease-item-play:active {
+    transform: scale(.96); transition-duration: var(--motion-press);
+}
 .netease-page-title {
     margin: 0; font-size: 1rem; line-height: 1.2; font-weight: 700;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

@@ -3,6 +3,16 @@ export function withBaseQueue(queue) {
         basePlaylist: { configurable: true, get() { return this.playlist; } },
         baseCurIdx: { configurable: true, get() { return this.curIdx; } }
     });
+    queue.replaceQueue = function(tracks, { index = -1, importToken = null } = {}) {
+        this.playlist = tracks;
+        this.curIdx = index;
+        this.importToken = importToken;
+    };
+    queue.ownsImport = function(data) { return !!data?.imported && data.queueRef === this.basePlaylist && this.importToken === data.importToken; };
+    queue.cancelPlaylistAdvance = () => false;
+    queue.pausePlaylistAdvance = () => {};
+    queue.resumePlaylistAdvance = () => false;
+    queue.settlePlaylistAdvance = () => {};
     queue.baseStructureRevision = 0;
     queue.findSongIndexes = function(id) {
         return this.playlist.flatMap((track, index) => track.netease && Number(track.songId || track.songData?.id) === Number(id) ? [index] : []);

@@ -1,3 +1,4 @@
+import { resetAccountServices } from '../src/account-lifecycle.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -27,17 +28,19 @@ function fixture(t, cookie = 'MUSIC_U=synthetic') {
     const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
     for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
     const change = () => mutations.push('auth-change'), resolverResets = [], prefetchResets = [];
-    const playback = { currentAbortController: new AbortController(), playbackState: { status: 'loading' }, setPlaybackStatus: change };
+    const playback = { currentAbortController: new AbortController(), playbackState: { status: 'loading' },
+        cancelAccountLoad() { this.currentAbortController.abort(); change(); } };
     const browser = { musicBrowserState: {}, renderMusicRoute() {}, currentMusicNavigationIs: () => true,
         saveMusicScrollState() {}, navigateMusic() {} };
     const dom = { qualitySelect: elements.get('netease-quality-select'), neteasePanel: elements.get('netease-panel'),
         neteasePageTitle: elements.get('netease-page-title'), neteaseBrowserScroll: elements.get('netease-browser-scroll') };
-    const auth = createAuth({ api: { buildApiUrl: path => 'https://api.test' + path }, browser, dom, playback,
+    const services = { cloud: { reset() {} }, songActions: { reset() {}, setCurrentTrack() {} }, queue: {}, api: { buildApiUrl: path => 'https://api.test' + path }, browser, dom, playback,
         content: { clearMusicImages() {} },
         download: { cancelDownloadProbes: change }, onlinePlaylist: { cancelPlaylistLoad: change, refreshQueueSource() { state.playlistRefreshes++; } },
         prefetch: { cancelNextPreload: options => { prefetchResets.push(options); change(); }, resetNeteaseDetailPrefetchState: change },
         cache: { clearAccountJsonCache: change, purgeSensitiveIdbCache: async () => {} },
-        resolver: { clearNeteaseResolvedAudioCache: options => { resolverResets.push(options); change(); } }, myPlaylists: { reset: change }, debug: { log() {} } });
+        resolver: { clearNeteaseResolvedAudioCache: options => { resolverResets.push(options); change(); } }, myPlaylists: { reset: change }, debug: { log() {} } };
+    const auth = services.auth = createAuth({ ...services, onAccountChanged: generation => resetAccountServices(services, generation) });
     t.after(async () => {
         for (const controller of auth.accountAbortControllers) controller.abort();
         await flush();

@@ -78,7 +78,12 @@ export function createLoop({
     }
 
     function markLoopUserEdit() {
-        if (preparingLoop) domService.el.loopMsg.textContent = '';
+        if (preparingLoop) {
+            domService.el.loopMsg.textContent = '';
+            const token = playbackService._currentPlayActionToken;
+            // A replacement loop may start in this same edit.
+            Promise.resolve().then(() => playbackService.resumeAfterLoopCancellation(token));
+        }
         pendingLoopVersion++;
         preparingLoop = false;
         const track = queueService.playlist[queueService.curIdx];
@@ -184,6 +189,7 @@ export function createLoop({
                 if (version !== pendingLoopVersion || !playbackService.isPlaybackActionCurrent(token)) return;
                 preparingLoop = false;
                 domService.el.loopMsg.textContent = error.message;
+                playbackService.resumeAfterLoopCancellation(token);
             });
             return false;
         }

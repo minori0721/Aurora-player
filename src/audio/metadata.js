@@ -1,3 +1,4 @@
+import { describeAudioQualityFromBuffer, describeAudioQualityFromInfo } from './quality.js';
 import { extractLyricsText } from '../lyrics/parser.js';
 
 export function createMetadata({
@@ -32,9 +33,6 @@ export function createMetadata({
             // FLAC文件 - 显示位深度和采样率
             const srKhz = common.sampleRate >= 1000 ? (common.sampleRate / 1000).toFixed(common.sampleRate % 1000 === 0 ? 0 : 1) + 'kHz' : common.sampleRate + 'Hz';
             currentAudioQuality = `FLAC ${srKhz}/${common.bitsPerSample}bit`;
-        } else if (common.fileSize && common.fileExt) {
-            // 其他格式 - 稍后在解码完成后根据格式显示合适信息
-            pendingQualityInfo = { size: common.fileSize, ext: common.fileExt };
         }
         if(common.picture && typeof common.picture === 'object' && common.picture.data && common.picture.format) {
             const data = common.picture.data;
@@ -56,17 +54,34 @@ export function createMetadata({
         }
     }
 
-    let pendingQualityInfo = null;
-
-    // 等待计算的音质信息（MP3等）
     let currentAudioQuality = '';
+    let decoded = false;
+
+    function setOnlineQuality(quality) {
+        currentAudioQuality = quality.label;
+        lyricsService.setArtistTag('网易云', currentAudioQuality);
+    }
 
     return {
         updateMediaSession,
         applyMetadata,
-        get pendingQualityInfo() { return pendingQualityInfo; },
-        set pendingQualityInfo(value) { pendingQualityInfo = value; },
         get currentAudioQuality() { return currentAudioQuality; },
-        set currentAudioQuality(value) { currentAudioQuality = value; }
+        resetQuality() {
+            currentAudioQuality = '';
+            decoded = false;
+        },
+        setStreamQuality(info, url, header) {
+            if (!decoded) setOnlineQuality(describeAudioQualityFromInfo(info, url, header));
+        },
+        setDecodedQuality(quality) {
+            decoded = true;
+            setOnlineQuality(quality);
+        },
+        setLocalQuality(file, data, buffer, probe) {
+            if (currentAudioQuality || !buffer.duration) return;
+            currentAudioQuality = describeAudioQualityFromBuffer(data, file.name, buffer, {
+                type: file.name.split('.').pop().toLowerCase(), size: file.size, _qualityProbe: probe
+            }).label;
+        }
     };
 }

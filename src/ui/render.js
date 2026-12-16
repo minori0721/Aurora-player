@@ -9,11 +9,13 @@ export function createRender({
     lyrics: lyricsService,
     playback: playbackService,
     prefetch: prefetchService,
-    queue: queueService,
     backgroundWorkerSource
 } = {}) {
     let particles = [];
     let lastSnowFrame = null;
+    let nextVisualAt = 0;
+    const VISUAL_INTERVAL_MS = 1000 / 60;
+    const VISUAL_WAKE_LEAD_MS = 5;
 
     const colorThief = new ColorThief();
 
@@ -89,6 +91,8 @@ export function createRender({
         syncBackground();
         if (document.hidden) return;
         if (force) {
+            syncVisualCanvasSize();
+            nextVisualAt = 0;
             lastBasicRenderAt = 0;
             clearTimeout(renderTimerId); renderTimerId = 0;
         }
@@ -101,12 +105,14 @@ export function createRender({
             }, 50);
             return;
         }
-        if (visualEffectIsActive() || lastBasicRenderAt === 0 || !playbackService.playbackState.isPlaying) {
+        if (lastBasicRenderAt === 0 || !playbackService.playbackState.isPlaying) {
             renderFrameId = requestAnimationFrame(renderFrame);
             return;
         }
-        // Wake at a lyric boundary without raising the whole playback UI's refresh rate.
-        const delay = Math.min(nextLyricDelay(), Math.max(0, BASIC_RENDER_INTERVAL_MS - (performance.now() - lastBasicRenderAt)));
+        // Leave one high-refresh frame for rAF; an earlier lyric deadline wins.
+        const now = performance.now();
+        const delay = Math.min(nextLyricDelay(), lastBasicRenderAt + BASIC_RENDER_INTERVAL_MS - now,
+            visualEffectIsActive() ? nextVisualAt - now - VISUAL_WAKE_LEAD_MS : Infinity);
         if (delay <= 4) {
             renderFrameId = requestAnimationFrame(renderFrame);
             return;
@@ -120,7 +126,6 @@ export function createRender({
     function renderFrame(timestamp) {
         renderFrameId = 0;
         window.__auroraPerf.rafCount++;
-        syncVisualCanvasSize();
         const effectActive = visualEffectIsActive();
         if (!effectActive) clearVisualCanvasOnce();
         const clock = playbackService.playbackState.isPlaying ? playbackService.getCurrentTime() : null;
@@ -133,34 +138,32 @@ export function createRender({
         } else if (playbackService.playbackState.isPlaying && nextLyricDelay() === 0) {
             lyricsService.refreshLyricHighlightAndCenter();
         }
-        if (effectActive) renderVisuals(timestamp);
+        // Advance the deadline, not the last frame time, to avoid drift on high-refresh screens.
+        if (!effectActive) nextVisualAt = 0;
+        else if (timestamp + 0.5 >= nextVisualAt) {
+            renderVisuals(timestamp);
+            nextVisualAt = (nextVisualAt && timestamp - nextVisualAt < VISUAL_INTERVAL_MS
+                ? nextVisualAt : timestamp) + VISUAL_INTERVAL_MS;
+        }
         if (!effectActive || domService.el.effectSel.value !== 'snow') lastSnowFrame = null;
         if (playbackService.playbackState.isPlaying || effectActive) scheduleRender();
     }
 
-    function updatePlaybackFrame() {
-        const now = playbackService.getCurrentTime();
+    function showCurrentTime(now) {
         const timeStr = fmtTime(now);
         // 减少毫无必要的 DOM 文本节点写入
         if (_lastTimeStr !== timeStr) {
             domService.el.currTime.textContent = timeStr;
             _lastTimeStr = timeStr;
         }
-        if(playbackService.playbackState.duration) {
+    }
+
+    function updatePlaybackFrame() {
+        const now = playbackService.getCurrentTime();
+        showCurrentTime(now);
+        if (playbackService.playbackState.duration) {
             setPlaybackProgress(now / playbackService.playbackState.duration);
-            prefetchService.warmNextStreamIfNeeded(playbackService.playbackState.duration - now);
-            const nextIdx = prefetchService.getLikelyNextPlaylistIndex();
-            const nextTrack = nextIdx === null ? null : queueService.playlist[nextIdx];
-            const triggerSec = nextTrack?.netease
-                ? prefetchService.getNeteasePrefetchTriggerSec(nextTrack)
-                : prefetchService.LOCAL_PREFETCH_TRIGGER_SEC;
-            // 阈值按下一首歌曲类型判断；暂停、自定义循环和单曲循环不启动下一首预取。
-            if (playbackService.playbackState.isPlaying && nextTrack && !playbackService.getActiveCustomLoop()
-                && (playbackService.playbackState.duration - now) <= triggerSec
-                && !prefetchService.hasPreloaded && !prefetchService.prefetchAttempted) {
-                prefetchService.prefetchAttempted = true; // 立即标记为已尝试，防止重复发起
-                void prefetchService.prefetchNextSong(nextIdx);
-            }
+            prefetchService.onPlaybackProgress(playbackService.playbackState.duration - now);
         }
         // 刷新歌词高亮与居中（会做防抖判断）
         lyricsService.refreshLyricHighlightAndCenter();
@@ -269,8 +272,7 @@ export function createRender({
 
     let initialized = false;
     return {
-        get _lastTimeStr() { return _lastTimeStr; },
-        set _lastTimeStr(value) { _lastTimeStr = value; },
+        showCurrentTime,
         setPlaybackProgress,
         scheduleRender,
         updateTheme,
@@ -282,21 +284,19 @@ export function createRender({
             window.__auroraPerf = window.__auroraPerf || { rafCount: 0, canvasClearCount: 0 };
 
             domService.el.effectSel.addEventListener('change', () => {
-                syncVisualCanvasSize();
                 canvasNeedsClear = true;
                 scheduleRender(true);
             });
 
             reducedMotionMedia.addEventListener?.('change', () => {
-                syncVisualCanvasSize();
                 canvasNeedsClear = true;
                 scheduleRender(true);
             });
 
             document.addEventListener('visibilitychange', () => {
                 syncBackground();
-                syncVisualCanvasSize();
                 if (document.hidden) {
+                    syncVisualCanvasSize();
                     lastSnowFrame = null;
                     if (renderFrameId) cancelAnimationFrame(renderFrameId);
                     if (renderTimerId) clearTimeout(renderTimerId);
@@ -310,16 +310,7 @@ export function createRender({
 
             scheduleRender(true);
 
-            window.addEventListener('resize', () => {
-                if(domService.el.canvas) {
-                    syncVisualCanvasSize();
-                    scheduleRender(true);
-                }
-            });
-
-            if(domService.el.canvas) {
-                syncVisualCanvasSize();
-            }
+            window.addEventListener('resize', () => scheduleRender(true));
 
             updateTheme(null);
         }

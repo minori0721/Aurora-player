@@ -143,7 +143,7 @@ export function createPlaylistSync({
             queue.replaceBaseTracks(next, selectedIndex);
             const locked = prefetch.nextPreloadIndex;
             if (prefetch.hasLockedNextPreloadTarget(queue.playlist, locked)
-                && (!prefetch.isNextPreloadCompatible(queue.playlist, locked) || queue.getNextPlaylistIndex(locked) !== locked)) {
+                && (!prefetch.isNextPreloadCompatible(queue.playlist, locked) || queue.getNextPlaylistIndex() !== locked)) {
                 prefetch.cancelNextPreload({ resetDetails: false });
             }
         }

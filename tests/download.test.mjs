@@ -37,20 +37,38 @@ function fixture(t, matched, audioInfo = null) {
         resolver: { isNeteaseTrialOnly: () => false, getNeteaseMatchStrategy: () => ['test'],
             fetchNeteaseMatchAudio: async (...args) => { matchCalls.push(args); return { audioUrl: 'https://cdn.test/matched.mp3', source: 'test' }; } }
     });
-    download._currentPlaying = { playToken: 7, netease: true, songId: 1, songData: { name: 'Example', ar: [] } };
+    download.setCurrentTrack({ playToken: 7, netease: true, songId: 1, songData: { name: 'Example', ar: [] } });
     download.initialize();
     return { download, dom, anchors, tasks, modalOpens, requests, state, headerCalls, matchCalls };
 }
 
+test('an interrupted exit cannot clear the rows of a second closing download dialog', async t => {
+    const { dom } = fixture(t, false);
+    const first = Promise.withResolvers(), second = Promise.withResolvers();
+    let exit = first;
+    dom.downloadModal.getAnimations = () => [{ transitionProperty: 'opacity', finished: exit.promise }];
+    await dom.downloadBtn.onclick();
+    dom.downloadCancel.onclick();
+    await dom.downloadBtn.onclick();
+    exit = second;
+    dom.downloadClose.onclick();
+    first.reject(new Error('interrupted'));
+    await Promise.resolve();
+    assert.equal(dom.downloadListEl.children.length, 5);
+    second.resolve();
+    await Promise.resolve();
+    assert.equal(dom.downloadListEl.children.length, 0);
+});
+
 for (const current of [null, { playToken: 7, netease: false }, { playToken: 6, netease: true }]) {
     test(`download button keeps existing cloud tasks reachable without a current online track (${JSON.stringify(current)})`, async t => {
         const f = fixture(t, false); f.tasks.push({ id: 1, status: 'uploading' });
-        f.download._currentPlaying = current;
+        f.download.setCurrentTrack(current);
         await f.dom.downloadBtn.onclick();
         assert.equal(f.dom.downloadTitle.textContent, '云盘任务');
         assert.equal(f.dom.downloadListEl.hidden, true); assert.equal(f.dom.downloadDestination.hidden, true);
         assert.deepEqual(f.modalOpens, [f.dom.downloadModal]); assert.equal(f.requests.length, 0);
-        f.download._currentPlaying = { playToken: 7, netease: true, songId: 1, songData: { name: 'Example', ar: [] } };
+        f.download.setCurrentTrack({ playToken: 7, netease: true, songId: 1, songData: { name: 'Example', ar: [] } });
         await f.dom.downloadBtn.onclick();
         assert.equal(f.dom.downloadListEl.hidden, false); assert.equal(f.dom.downloadDestination.hidden, false);
         assert.equal(f.dom.downloadTitle.textContent, '下载音质'); assert.ok(f.requests.length > 0);

@@ -21,7 +21,7 @@
     -webkit-backdrop-filter: none; backdrop-filter: none;
 }
 .track-song-actions .btn:hover { background: rgba(255,255,255,.3); transform: none; }
-.track-song-actions .btn:active { transform: scale(.95); }
+.track-song-actions .btn:active { transform: scale(.96); }
 .track-song-actions[hidden] { display: none !important; }
 #track-like[hidden], #track-collect[hidden],
 #song-action-message[hidden], .song-actions-dialog [hidden] { display: none !important; }
@@ -62,6 +62,7 @@
 }
 .song-actions-dialog {
     box-sizing: border-box;
+    flex-direction: column;
     width: min(440px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     max-height: calc(100vh - 32px);
@@ -80,7 +81,22 @@
     font: inherit;
     letter-spacing: 0;
 }
-.song-actions-dialog[open] { display: flex; flex-direction: column; }
+.song-actions-dialog[open] { display: flex; }
+@media (prefers-reduced-motion: no-preference) {
+    .song-actions-dialog[open] {
+        --music-enter-offset: 8px;
+        animation: music-panel-in var(--motion-dialog) var(--motion-enter);
+    }
+    .song-actions-dialog[open]::backdrop { animation: music-panel-backdrop-in var(--motion-feedback) ease-out; }
+    @supports (transition-behavior: allow-discrete) and (overlay: auto) {
+        .song-actions-dialog:not([open]), .song-actions-dialog:not([open])::backdrop {
+            opacity: 0; pointer-events: none;
+            transition: opacity var(--motion-feedback) ease-in, transform var(--motion-feedback) ease-in,
+                display var(--motion-feedback) allow-discrete, overlay var(--motion-feedback) allow-discrete;
+        }
+        .song-actions-dialog:not([open]) { transform: translateY(6px); }
+    }
+}
 .song-actions-dialog > :not(.song-actions-list) { flex-shrink: 0; }
 .song-actions-dialog::backdrop { background: #0005; }
 .song-actions-header { display: flex; align-items: center; gap: 12px; }
@@ -94,6 +110,7 @@
     flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
 .song-actions-dialog .song-actions-playlist {
     display: flex;
+    transition: background-color var(--motion-feedback);
     flex: 0 0 auto;
     align-items: center;
     gap: 12px;

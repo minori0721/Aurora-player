@@ -221,7 +221,7 @@ for (const temporary of [false, true]) {
         localStorage.setItem('aurora_playlist_snapshot_v3', JSON.stringify({ schema: 3, listId: 'restored', revision: 1,
             selectedIndex: 1, tracks: [storedTrack(1), storedTrack(2)],
             ...(temporary ? { manual: { current: storedTrack(3), pending: [] } } : {}) }));
-        const globals = { localStorage, window: { crypto: globalThis.crypto, addEventListener() {} } };
+        const globals = { localStorage, window: { document, crypto: globalThis.crypto, addEventListener() {} } };
         for (const [key, value] of Object.entries(globals)) {
             const before = Object.getOwnPropertyDescriptor(globalThis, key);
             Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -235,7 +235,7 @@ for (const temporary of [false, true]) {
         const id = temporary ? 3 : 2;
         assert.equal(playback.playbackState.status, 'idle'); assert.equal(queue.currentTrack.songId, id);
         assert.equal(f.nodes['track-collect'].hidden, false); assert.equal(f.nodes['track-collect'].disabled, false);
-        const download = createDownload({}); download._currentPlaying = null;
+        const download = createDownload({}); download.setCurrentTrack(null);
         assert.equal(f.nodes['track-collect'].hidden, false, 'clearing audio/download state does not hide the selected target');
         f.click(f.nodes['track-collect']); await settle();
         assert.equal(f.dialog().querySelector('.song-actions-song').textContent, `Restored ${id}`);
@@ -249,14 +249,14 @@ for (const temporary of [false, true]) {
 test('queue selection, source replacement and clearing update collection targets without playback', async t => {
     const f = fixture(t);
     const queue = createQueue({ songActions: f.actions, content: { clearMusicQueueFeedback() {} }, prefetch: { retargetNextPreload() {} } });
-    queue.playlist = [track(1), track(2)]; queue.curIdx = 1; await settle();
+    queue.replaceQueue([track(1), track(2)], { index: 1 }); await settle();
     assert.equal(queue.currentTrack.songId, 2); assert.equal(f.nodes['track-collect'].hidden, false);
     queue.replaceBaseTracks([track(4)], 0); await settle();
     await f.actions.openPlaylistPicker(queue.currentTrack);
     assert.equal(f.dialog().querySelector('.song-actions-song').textContent, 'Song 4');
-    f.dialog().close(); queue.playlist = []; await settle();
+    f.dialog().close(); queue.replaceQueue([]); await settle();
     assert.equal(queue.currentTrack, null); assert.equal(f.nodes['track-collect'].hidden, true);
-    queue.playlist = [{ name: 'Local.wav' }]; queue.curIdx = 0;
+    queue.replaceQueue([{ name: 'Local.wav' }], { index: 0 });
     assert.equal(f.nodes['track-collect'].hidden, true);
 });
 
@@ -830,6 +830,24 @@ test('Escape/close returns focus, detaches the picker and ignores late shared re
     assert.equal(f.calls.at(-1).options.signal.aborted, false); assert.equal(await opening, false);
     response.resolve({ code: 200, playlist: [playlist(9)], more: false }); await settle();
     assert.equal(f.dialog().querySelectorAll('.song-actions-playlist').length, 0);
+});
+
+test('dialog fade keeps its contents until exit and cannot clear the next picker', async t => {
+    const f = fixture(t, { shared: [playlist(9)] });
+    await f.actions.openPlaylistPicker(song(1));
+    const dialog = f.dialog(), first = deferred(), second = deferred();
+    let exit = first;
+    dialog.getAnimations = () => [{ transitionProperty: 'opacity', finished: exit.promise }];
+    dialog.querySelector('.song-actions-close').dispatchEvent({ type: 'click' });
+    assert.equal(dialog.open, false);
+    assert.equal(dialog.querySelectorAll('.song-actions-playlist').length, 1);
+    await f.actions.openPlaylistPicker(song(2));
+    first.resolve(Promise.reject(new Error('cancelled'))); await settle();
+    assert.equal(dialog.querySelector('.song-actions-song').textContent, 'Song 2');
+    exit = second;
+    dialog.querySelector('.song-actions-close').dispatchEvent({ type: 'click' });
+    second.resolve(); await settle();
+    assert.equal(dialog.querySelectorAll('.song-actions-playlist').length, 0);
 });
 
 test('rapid picker reopen ignores an old asynchronous native close event', async t => {

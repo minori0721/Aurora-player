@@ -68,6 +68,86 @@ test('metadata saves reuse unchanged serialized records and never mutate an olde
     assert.equal(JSON.parse(host.localStorage.getItem('aurora_playlist_selection_v1')).selectedIndex, 2);
 });
 
+async function saveFixture(t) {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const host = createHost().host;
+    const queue = withBaseQueue({ playlist: [1, 2, 3].map(id => ({ netease: true, songId: id, name: 'Song ' + id })), curIdx: 0 });
+    for (const [key, value] of Object.entries({ window: host, localStorage: host.localStorage })) {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+        Object.defineProperty(globalThis, key, { configurable: true, value });
+        t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
+    }
+    const writes = [], db = [];
+    let quota = false;
+    const set = host.localStorage.setItem.bind(host.localStorage);
+    host.localStorage.setItem = (key, value) => {
+        writes.push(key);
+        if (quota && key === 'aurora_playlist_snapshot_v3') throw new DOMException('full', 'QuotaExceededError');
+        set(key, value);
+    };
+    const persistence = createPersistence({ queue, debug: { log() {} }, onlinePlaylist: { getPersistedQueueSource: () => null },
+        cache: { openIdb: async () => ({ transaction() {
+            const tx = { objectStore: () => ({ put(value) { db.push(value); queueMicrotask(() => tx.oncomplete()); } }) };
+            return tx;
+        } }) } });
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const hide = () => { host.document.hidden = true; host.document.dispatchEvent({ type: 'visibilitychange' }); };
+    persistence.initialize();
+    await settle();
+    return { host, queue, writes, db, hide, settle, persistence, setQuota(value) { quota = value; } };
+}
+
+test('quota cooldown skips same content, keeps selection and retries on new content or expiry', async t => {
+    const f = await saveFixture(t);
+    t.mock.method(console, 'warn', () => {});
+    const save = async changed => {
+        f.persistence.schedulePlaylistStateSave(changed);
+        t.mock.timers.tick(120);
+        await f.settle();
+    };
+    const attempts = () => f.writes.filter(k => k === 'aurora_playlist_snapshot_v3').length;
+    f.setQuota(true);
+    await save(true);
+    f.queue.curIdx = 1; await save(false);
+    assert.equal(attempts(), 1);
+    assert.equal(f.db.filter(x => x.tracks).length, 1);
+    assert.equal(JSON.parse(f.host.localStorage.getItem('aurora_playlist_selection_v1')).selectedIndex, 1);
+    f.queue.playlist.pop(); await save(true);
+    assert.equal(attempts(), 2);
+    f.setQuota(false);
+    t.mock.timers.tick(300000);
+    assert.equal(attempts(), 2);
+    await save(false);
+    assert.equal(attempts(), 3);
+    assert.equal(JSON.parse(f.host.localStorage.getItem('aurora_playlist_snapshot_v3')).tracks.length, 2);
+});
+
+test('hidden flushes only scheduled changes, once across pagehide and debounce', async t => {
+    const f = await saveFixture(t);
+    f.hide();
+    assert.equal(f.writes.length, 0);
+    f.persistence.schedulePlaylistStateSave(true);
+    f.hide();
+    assert.equal(f.writes.length, 2);
+    f.host.document.dispatchEvent({ type: 'pagehide' });
+    t.mock.timers.tick(200);
+    await f.settle();
+    assert.equal(f.writes.length, 2);
+    assert.equal(f.db.length, 2);
+});
+
+test('a newer selection written by another tab wins over an older queued hide', async t => {
+    const f = await saveFixture(t);
+    f.persistence.schedulePlaylistStateSave(true);
+    f.host.localStorage.setItem('aurora_playlist_selection_v1', JSON.stringify({ listId: 'new', revision: 5000 }));
+    f.hide();
+    f.host.document.dispatchEvent({ type: 'pagehide' });
+    t.mock.timers.tick(200);
+    await f.settle();
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.db.length, 0);
+});
+
 test('composition preserves live state without copying, and seals service interfaces', () => {
     let value = 1;
     const ports = createPorts(['one', 'two']);

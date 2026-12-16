@@ -2,6 +2,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMediaTransport, pcmSizeEstimate, readPlaybackPreference } from '../src/audio/media.js';
 import { createPlayback } from '../src/audio/playback.js';
+import { createLoop } from '../src/audio/loop.js';
 import { FakeAudioContext, FakeElement, storage, withBaseQueue } from './helpers/host.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -34,8 +35,9 @@ function fixture(t, mediaElement = new Media(), loadComplete) {
     const el = Object.fromEntries(['coverWrap', 'loadTip', 'playBtn', 'currTime', 'totalTime', 'bufferLine'].map(name => [name, new FakeElement()]));
     let nextCalls = 0, fullCalls = 0;
     const queue = withBaseQueue({ playlist: [{ name: 'one' }, { name: 'two' }], curIdx: 0, playMode: 0, handleNext() { nextCalls++; } });
+    const loop = { loopState: { active: false } };
     const player = createPlayback({
-        dom: { el }, queue, loop: { loopState: { active: false } }, download: {},
+        dom: { el }, queue, loop, download: { setCurrentTrack() {} },
         analysis: { cancelPreviewTimer() {}, cancelLoopAnalysisRun() {} }, controls: { cancelProgressDrag() {}, syncToolbarVisibility() {} },
         lyrics: { cancelLocalLyricSession() {}, syncWordLyricPlayback() {} }, content: { updateMusicMiniPlayer() {} },
         onlinePlaylist: {}, debug: { log() {} }, render: { scheduleRender() {}, setPlaybackProgress() {} }
@@ -48,7 +50,44 @@ function fixture(t, mediaElement = new Media(), loadComplete) {
         fullCalls++;
         return loadComplete ? loadComplete() : Promise.resolve({ buffer: { duration: 120 } });
     } });
-    return { player, queue, media, element: mediaElement, load, ready, get nextCalls() { return nextCalls; }, get fullCalls() { return fullCalls; } };
+    return { player, queue, loop, media, element: mediaElement, load, ready, get nextCalls() { return nextCalls; }, get fullCalls() { return fullCalls; } };
+}
+
+for (const action of ['fail', 'pause', 'switch', 'cancel', 'success', 'before-end']) {
+    test('custom loop preparation near the end of a stream: ' + action, async t => {
+        const pending = Promise.withResolvers();
+        const f = fixture(t, new Media(), () => pending.promise);
+        const el = Object.fromEntries(['loopStart','loopEnd','loopEnable','loopMsg','markerA','markerB'].map(k => [k,new FakeElement()]));
+        const loop = createLoop({ dom: { el }, playback: f.player, queue: f.queue,
+            prefetch: { prefetchUpcomingNeteaseDetails() {} } });
+        Object.defineProperties(f.loop, Object.getOwnPropertyDescriptors(loop));
+        loop.initialize();
+        await f.ready;
+        f.player.finishPlaybackLoad(f.load);
+        f.player.releasePlaybackLoad(f.load);
+        await tick();
+        loop.applyLoop(1, 12);
+        await tick();
+        if (action !== 'before-end') {
+            f.element.ended = true;
+            f.element.dispatchEvent({ type: 'ended' });
+            assert.equal(f.player.playbackState.status, 'loading');
+        }
+        if (action === 'pause') f.player.togglePlayback();
+        if (action === 'switch') f.player.beginPlaybackAction();
+        if (action === 'cancel') {
+            el.loopStart.dispatchEvent({ type: 'input' });
+            await tick();
+            assert.equal(f.nextCalls, 1);
+        }
+        if (action === 'success') pending.resolve({ buffer: { duration: 120 } });
+        else pending.reject(new Error('network'));
+        await tick();
+        assert.equal(f.nextCalls, ['fail', 'cancel'].includes(action) ? 1 : 0);
+        if (action === 'pause') assert.equal(f.player.playbackState.status, 'paused');
+        if (action === 'before-end') assert.equal(f.player.playbackState.status, 'playing');
+        if (action === 'success') assert.equal(f.player.sourceNode.loop, true);
+    });
 }
 
 function clockFixture(t, started = false) {
@@ -239,21 +278,56 @@ test('manual play retries a failed automatic fallback once and preserves the pla
     assert.equal(f.player.sourceNode.started[1], 39);
 });
 
+test('manual retry bypasses a stale offline hint and shares a pending fallback', async t => {
+    const pending = Promise.withResolvers();
+    const f = fixture(t, new Media(), () => pending.promise);
+    await f.ready; f.player.finishPlaybackLoad(f.load); f.player.releasePlaybackLoad(f.load); await tick();
+    f.element.currentTime = 29;
+    navigator.onLine = false;
+    f.element.dispatchEvent({ type: 'error' }); await tick();
+    assert.equal(f.fullCalls, 0);
+    const first = f.player.togglePlayback();
+    const second = f.player.requestPlaybackPlay();
+    await tick();
+    assert.equal(f.fullCalls, 1);
+    pending.resolve({ buffer: { duration: 120 } });
+    await Promise.all([first, second]);
+    navigator.onLine = true; window.dispatchEvent({ type: 'online' }); await tick();
+    assert.equal(f.fullCalls, 1);
+    assert.equal(f.player.sourceNode.started[1], 29);
+});
+
+for (const action of ['pause', 'switch']) {
+    test('failed offline retry cannot restart after ' + action, async t => {
+        const f = fixture(t, new Media(), async () => { throw new Error('offline'); });
+        await f.ready; f.player.finishPlaybackLoad(f.load); f.player.releasePlaybackLoad(f.load); await tick();
+        navigator.onLine = false;
+        f.element.dispatchEvent({ type: 'error' }); await tick();
+        await f.player.requestPlaybackPlay();
+        assert.equal(f.fullCalls, 1);
+        if (action === 'pause') f.player.requestPlaybackPause();
+        else f.player.beginPlaybackAction();
+        navigator.onLine = true; window.dispatchEvent({ type: 'online' }); await tick();
+        assert.equal(f.fullCalls, 1);
+        assert.equal(f.player.playbackState.isPlaying, false);
+    });
+}
+
 test('an explicit retry during an outage resumes once when connectivity returns', async t => {
     let attempts = 0;
     const f = fixture(t, new Media(), async () => {
-        if (++attempts === 1) throw new Error('transfer failed');
+        if (++attempts <= 2) throw new Error('transfer failed');
         return { buffer: { duration: 120 } };
     });
     await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
     f.element.dispatchEvent({ type: 'error' }); await tick();
     navigator.onLine = false;
     await f.player.requestPlaybackPlay();
-    assert.equal(attempts, 1);
+    assert.equal(attempts, 2);
     navigator.onLine = true;
     window.dispatchEvent({ type: 'online' }); await tick();
     window.dispatchEvent({ type: 'online' }); await tick();
-    assert.equal(attempts, 2);
+    assert.equal(attempts, 3);
     assert.equal(f.player.playbackState.status, 'playing');
 });
 

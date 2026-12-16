@@ -21,13 +21,15 @@ export function createImports({
 
     let importAssetSequence = 1;
 
+    function nextImportAssetId() { return `asset-${importAssetSequence++}`; }
+
     let importSummaryTimer = null;
 
     function createImportAsset(file, relativePath, handle = null) {
         const fields = createImportPathFields(relativePath || file.webkitRelativePath || file.name, file.name);
         const { ext, stemKey: stem } = fields;
         const asset = {
-            ...fields, id: `asset-${importAssetSequence++}`, file, handle,
+            ...fields, id: nextImportAssetId(), file, handle,
             kind: AUDIO_FILE_EXTENSIONS.has(ext) || file.type?.startsWith('audio/') ? 'audio' : (COMPANION_FILE_EXTENSIONS.has(ext) ? ext : 'other')
         };
         if (asset.kind === 'sli' || asset.kind === 'lrc') {
@@ -175,12 +177,14 @@ export function createImports({
         };
     }
 
-    function logCompanionDiagnostics(stats, errors, unsupportedDirectory) {
+    function logCompanionDiagnostics(stats, errors, unsupportedDirectory, newAudio = false) {
         const audioCount = queueService.playlist.filter(track => !track.netease).length;
         const summary = `导入完成: ${audioCount} 音频 / ${stats.sli.total} SLI / 匹配 ${stats.sli.matched} / 未匹配 ${stats.sli.unmatched} / 歧义 ${stats.sli.ambiguous} / 无效 ${stats.sli.invalid}`;
-        const hasWarning = !!(stats.sli.unmatched || stats.sli.ambiguous || stats.sli.invalid || errors.length || unsupportedDirectory);
+        const hasWarning = !!(stats.sli.unmatched || stats.sli.ambiguous || stats.sli.invalid
+            || stats.lrc.unmatched || stats.lrc.ambiguous || errors.length || unsupportedDirectory);
         debugService.log(summary, hasWarning ? 'warn' : 'success');
-        showImportSummary(summary, hasWarning);
+        const message = newAudio ? `已导入 ${audioCount} 首歌曲` : '已更新伴随文件';
+        showImportSummary(hasWarning ? message + '，部分文件异常，详见 Log' : message, hasWarning);
         const logPaths = (label, paths, registry, type = 'warn') => paths.forEach(path => debugService.log(`${label}: ${registry.get(path)?.relativePath || path}`, type));
         logPaths('SLI 未匹配', stats.sli.unmatchedAssets, companionRegistry.sli);
         logPaths('SLI 歧义', stats.sli.ambiguousAssets, companionRegistry.sli);
@@ -202,7 +206,7 @@ export function createImports({
         domService.importSummary.textContent = message;
         domService.importSummary.classList.toggle('warn', warning);
         domService.importSummary.classList.add('show');
-        importSummaryTimer = setTimeout(() => domService.importSummary.classList.remove('show'), 6000);
+        importSummaryTimer = setTimeout(() => domService.importSummary.classList.remove('show'), warning ? 6000 : 1800);
     }
 
     async function processImportCollection(collection) {
@@ -222,25 +226,22 @@ export function createImports({
             prefetchService.cancelNextPreload();
             playbackService.stopAudio();
             const importTransportVersion = playbackService.transportVersion;
-            queueService.activePlaylistQueueToken = null;
-            queueService.playlistPendingAdvance = false;
             analysisService.resetLoopAnalysisWorkerAudio();
             loopService.resetLoopUI();
             companionRegistry = { sli: new Map(pendingCompanionRegistry.sli), lrc: new Map(pendingCompanionRegistry.lrc) };
             pendingCompanionRegistry = { sli: new Map(), lrc: new Map() };
             mergeAssetRegistry(companionRegistry, companionAssets);
-            queueService.playlist = audioAssets.map(asset => ({
+            queueService.replaceQueue(audioAssets.map(asset => ({
                 file: asset.file, fileHandle: asset.handle || null, asset, sourceKey: asset.pathKey,
                 name: asset.name.replace(/\.[^.]+$/, ''),
                 lrcFile: null, sliFile: null, lrcStatus: 'none', sliStatus: 'none', sliData: null
-            }));
+            })));
             queueService.sortBaseTracks((a, b) => a.asset.relativePath.localeCompare(b.asset.relativePath, undefined, { numeric: true, sensitivity: 'base' }));
             const importedQueue = queueService.playlist;
-            queueService.curIdx = -1;
             const stats = await rebuildCompanionBindings(importedQueue, companionRegistry);
             if (queueService.playlist !== importedQueue) return;
             playlistViewService.renderPlaylist();
-            logCompanionDiagnostics(stats, collection.errors || [], collection.unsupportedDirectory);
+            logCompanionDiagnostics(stats, collection.errors || [], collection.unsupportedDirectory, true);
             if (queueService.playlist.length && queueService.curIdx === -1 && playbackService.isPlaybackActionCurrent(importPlayToken)
                 && playbackService.transportVersion === importTransportVersion) queueService.playTrackFromPlaylist(0);
             return;
@@ -298,8 +299,7 @@ export function createImports({
 
     let initialized = false;
     return {
-        get importAssetSequence() { return importAssetSequence; },
-        set importAssetSequence(value) { importAssetSequence = value; },
+        nextImportAssetId,
         showImportSummary,
         initialize() {
             if (initialized) return;

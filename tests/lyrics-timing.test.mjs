@@ -122,7 +122,7 @@ function renderer(t, cues = [.05, .4]) {
     };
     const analyser = { frequencyBinCount: 8, getByteFrequencyData() {} };
     const render = createRender({ dom: { el }, playback: { playbackState, getCurrentTime, analyser }, lyrics: lyricService,
-        queue: { playlist: [] }, prefetch: { getLikelyNextPlaylistIndex: () => null, warmNextStreamIfNeeded() {} } });
+        queue: { playlist: [] }, prefetch: { onPlaybackProgress() {} } });
     render.initialize();
     const frame = at => {
         clock = at;
@@ -134,6 +134,18 @@ function renderer(t, cues = [.05, .4]) {
     };
     return { frame, render, highlights, basic, timers, frames, el, host, playbackState,
         status, setCues(next) { cues = next; current = -1; }, freeze() { paused = getCurrentTime(); frozen = true; } };
+}
+
+for (const [mode, hz] of [['snow', 180], ['bars', 120], ['waves', 144], ['snow', 60]]) {
+    test(`${mode} limits canvas work at ${hz}Hz without throttling lyric cues`, t => {
+        const f = renderer(t, [.025]);
+        f.el.effectSel.value = mode;
+        f.el.effectSel.dispatchEvent({ type: 'change' });
+        const start = f.host.__auroraPerf.canvasClearCount;
+        for (let i = 0; i < hz; i++) f.frame(100 + i * 1000 / hz);
+        assert.equal(f.host.__auroraPerf.canvasClearCount - start, 60);
+        assert.ok(f.highlights[0].at >= 125 && f.highlights[0].at <= 125 + 1000 / hz);
+    });
 }
 
 test('a lyric deadline wakes before the basic UI tick, never before its actual cue', t => {
@@ -175,8 +187,15 @@ test('hidden pages cancel all render work and restore from the current clock', t
 test('no lyrics and visual effects keep the existing basic cadence and idle behavior', t => {
     const f = renderer(t, []); f.frame(100);
     assert.equal([...f.timers.values()][0].at, 166);
-    f.el.effectSel.value = 'bars'; f.frame(166);
-    assert.equal(f.frames.size, 1); assert.equal(f.timers.size, 0);
+    f.el.effectSel.value = 'bars';
+    f.el.effectSel.dispatchEvent({ type: 'change' });
+    f.frame(166);
+    const draws = f.host.__auroraPerf.canvasClearCount;
+    f.frame(172);
+    assert.equal(f.host.__auroraPerf.canvasClearCount, draws);
+    f.frame(183);
+    assert.equal(f.host.__auroraPerf.canvasClearCount, draws + 1);
+    assert.equal(f.basic.length, 1, 'do not rewrite unchanged clock text');
     f.status(false); f.el.effectSel.value = 'none'; f.frame(200);
     assert.equal(f.frames.size, 0); assert.equal(f.timers.size, 0);
 });

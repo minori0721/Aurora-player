@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createControls } from '../src/ui/controls.js';
 import { createDom } from '../src/ui/elements.js';
-import { createHost, FakeElement } from './helpers/host.mjs';
+import { createPlayback } from '../src/audio/playback.js';
+import { createHost, FakeElement, FakeAudioContext, withBaseQueue } from './helpers/host.mjs';
 
 const html = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
 
@@ -48,7 +49,7 @@ function fixture(t, { playing = true, duration = 100 } = {}) {
     const controls = createControls({ dom, playback, queue,
         analysis: { cancelPreviewTimer() {} }, debug: { log: message => calls.push(['log', message]) }, lyrics,
         playlistView: { scrollPlaylistToCurrent: () => calls.push(['playlist-current']), scrollPlaylistToTop: () => calls.push(['playlist-top']) },
-        panels: { modalController: { active: null } }, render: { setPlaybackProgress() {} } });
+        panels: { modalController: { active: null } }, render: { showCurrentTime() {}, setPlaybackProgress() {} } });
     controls.initialize();
     const pointer = (type, x = 100, overrides = {}) => {
         const event = { type, clientX: x, pointerId: 1, button: 0, target: dom.el.progBg,
@@ -240,6 +241,28 @@ for (const playing of [false, true]) for (const finish of ['pointerup', 'pointer
     });
 }
 
+test('keyboard seek creates one PCM source while playing and none while paused', t => {
+    const f = fixture(t);
+    const player = createPlayback({
+        dom: f.dom, queue: withBaseQueue(f.queue), loop: { loopState: { active: false } },
+        analysis: { cancelPreviewTimer() {} }, controls: f.controls, lyrics: { syncWordLyricPlayback() {} },
+        content: { updateMusicMiniPlayer() {} }, onlinePlaylist: {}, render: { scheduleRender() {} }
+    });
+    player.initialize();
+    Object.defineProperties(f.playback, Object.getOwnPropertyDescriptors(player));
+    const audio = FakeAudioContext.instances.at(-1);
+    player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
+    player.startAudio(0);
+    const forward = () => f.dom.el.progBg.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
+    forward();
+    assert.equal(audio.sources.length, 2);
+    assert.equal(player.getCurrentTime(), 5);
+    player.requestPlaybackPause();
+    forward();
+    assert.equal(audio.sources.length, 2);
+    assert.equal(player.getCurrentTime(), 10);
+});
+
 test('switching tracks during progress drag cannot seek or restart the new track', t => {
     const f = fixture(t);
     f.pointer('pointerdown');
@@ -260,6 +283,6 @@ for (const playing of [false, true]) {
             assert.equal(f.state.pauseTime, expected);
         }
         assert.equal(f.cleared, 0, 'keyboard operations must not change text selections');
-        assert.equal(f.calls.filter(call => call[0] === 'start').length, playing ? 4 : 0);
+        assert.equal(f.calls.filter(call => call[0] === 'start').length, 0);
     });
 }

@@ -194,16 +194,13 @@ export function createContent({
         }
         prefetchService.cancelNextPreload();
         playbackService.beginPlaybackAction();
-        queueService.playlist = songs.map(song => ({
+        queueService.replaceQueue(songs.map(song => ({
             name: `${song.name} - ${song.artists.map(artist => artist.name).join(', ')}`,
             netease: true,
             songId: song.id,
             songData: song.songData,
             context: { ...context.meta }
-        }));
-        queueService.activePlaylistQueueToken = null;
-        queueService.playlistPendingAdvance = false;
-        queueService.curIdx = -1;
+        })));
         playlistViewService.renderPlaylist();
         await queueService.playTrackFromPlaylist(index);
         updateMusicMiniPlayer();

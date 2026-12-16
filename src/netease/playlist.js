@@ -33,7 +33,7 @@ export function createOnlinePlaylist({
         queue: queueService, transfer: transferService });
 
     function rememberImportedSource(data) {
-        if (data?.imported && data.importToken === queueService.activePlaylistQueueToken && data.queueRef === (queueService.basePlaylist)) {
+        if (queueService.ownsImport(data)) {
             queueSync.remember({ type: 'netease-playlist', id: data.playlistId,
                 loadedCount: data.loadedCount, totalCount: data.totalCount, loading: data.loading,
                 readAs: data.readAs, privacy: data.privacy }, data.queueRef);
@@ -81,11 +81,9 @@ export function createOnlinePlaylist({
             data.loading = false;
             data.cancelled = outcome !== 'completed';
             data.tracksLoadIncomplete = data.loadedCount < data.totalCount || data.failedBatches.length > 0;
-            const ownsQueue = data.imported && data.importToken === queueService.activePlaylistQueueToken && data.queueRef === (queueService.basePlaylist);
+            const ownsQueue = queueService.ownsImport(data);
             if (data.cancelled && ownsQueue) {
-                const wasWaiting = queueService.playlistPendingAdvance || !!data.pendingAdvance;
-                data.pendingAdvance = false;
-                queueService.playlistPendingAdvance = false;
+                const wasWaiting = queueService.cancelPlaylistAdvance(data);
                 if (wasWaiting && playbackService.playbackState.status === 'loading') playbackService.setPlaybackStatus('paused');
             }
         }
@@ -211,38 +209,8 @@ export function createOnlinePlaylist({
         }
     }
 
-    function settlePlaylistAdvance(data) {
-        if (!data?.importToken || queueService.activePlaylistQueueToken !== data.importToken || data.queueRef !== (queueService.basePlaylist)) return;
-        const waiting = queueService.playlistPendingAdvance || !!data.pendingAdvance;
-        if (!waiting) return;
-
-        const baseIndex = queueService.baseCurIdx;
-        if (baseIndex + 1 < data.queueRef.length) {
-            queueService.playlistPendingAdvance = false;
-            data.pendingAdvance = false;
-            queueService.playTrackFromPlaylist(baseIndex + 1);
-            return;
-        }
-
-        if (data.loading) {
-            playbackService.setPlaybackStatus('loading');
-            importsService.showImportSummary('正在等待歌单继续加载下一首…', false);
-            return;
-        }
-
-        queueService.playlistPendingAdvance = false;
-        data.pendingAdvance = false;
-        if (data.cancelled || data.tracksLoadIncomplete) {
-            playbackService.setPlaybackStatus('paused');
-            importsService.showImportSummary(`歌单加载已结束，当前没有可播放的下一首（已加载 ${data.loadedCount}/${data.totalCount} 首）`, false);
-            debugService.log('剩余歌曲均不可用，已停止自动切歌', 'warn');
-            return;
-        }
-        queueService.handleNext();
-    }
-
     function appendLoadedTracksToImportedQueue(data) {
-        if (!data?.importToken || queueService.activePlaylistQueueToken !== data.importToken || data.queueRef !== (queueService.basePlaylist)) return;
+        if (!queueService.ownsImport(data)) return;
         const previousLength = data.queueRef.length;
         const appended = [];
         while (data.nextQueueSlot < data.tracks.length) {
@@ -254,7 +222,7 @@ export function createOnlinePlaylist({
         queueService.appendBaseTracks(appended);
         rememberImportedSource(data);
         if (data.queueRef.length === previousLength) {
-            settlePlaylistAdvance(data);
+            queueService.settlePlaylistAdvance(data);
             return;
         }
 
@@ -263,7 +231,7 @@ export function createOnlinePlaylist({
         debugService.log(`歌单后台追加 ${data.queueRef.length - previousLength} 首，当前 ${data.queueRef.length}/${data.totalCount} 首`, 'success');
         updatePlaylistImportButton(data);
         prefetchService.prefetchUpcomingNeteaseDetails();
-        settlePlaylistAdvance(data);
+        queueService.settlePlaylistAdvance(data);
     }
 
     function renderPlaylistLoadProgress(data, token) {
@@ -515,15 +483,12 @@ export function createOnlinePlaylist({
         for (let slot = 0; slot < importWindow.endSlot; slot++) {
             if (data.tracks[slot]) entries.push(createOnlinePlaylistEntry(data.tracks[slot], slot));
         }
-        queueService.playlist = entries;
-        queueService.activePlaylistQueueToken = importToken;
-        queueService.playlistPendingAdvance = false;
+        queueService.replaceQueue(entries, { importToken });
         data.imported = true;
         data.importToken = importToken;
         data.queueRef = queueService.basePlaylist;
         data.nextQueueSlot = importWindow.endSlot;
         rememberImportedSource(data);
-        queueService.curIdx = -1;
         playlistViewService.renderPlaylist();
         browserService.closeMusicBrowser();
         panelsService.setFloatingPanel('playlist-sidebar', true);
@@ -550,7 +515,6 @@ export function createOnlinePlaylist({
         get SONGS_PER_PAGE() { return SONGS_PER_PAGE; },
         get currentPlaylistData() { return currentPlaylistData; },
         cancelPlaylistLoad,
-        settlePlaylistAdvance,
         getPersistedQueueSource: queueSync.getSource,
         restoreQueueSource: queueSync.restore,
         refreshQueueSource: queueSync.refresh,

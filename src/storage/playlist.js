@@ -26,7 +26,16 @@ export function createPersistence({
 
     const PLAYER_SELECTION_SNAPSHOT_KEY = 'aurora_playlist_selection_v1';
 
+    const COMPACT_QUOTA_COOLDOWN_MS = 5 * 60_000;
+    let compactQuotaFailure = null;
     let playlistStateSaveTimer = null;
+    let scheduledSelection = null;
+    let savedQueueRevision, savedIndex;
+
+    function rememberQueuePosition() {
+        savedQueueRevision = queueService.queueRevision;
+        savedIndex = queueService.curIdx;
+    }
 
     let playlistStateRevision = 0;
 
@@ -147,10 +156,15 @@ export function createPersistence({
     }
 
     function writeCompactPlaylistState(state) {
+        if (compactQuotaFailure?.revision === state.revision && Date.now() < compactQuotaFailure.until) return false;
         try {
             localStorage.setItem(PLAYER_SNAPSHOT_KEY, JSON.stringify(createCompactPlaylistState(state, compactTrackCache)));
+            compactQuotaFailure = null;
             return true;
         } catch (error) {
+            if (error?.name === 'QuotaExceededError') {
+                compactQuotaFailure = { revision: state.revision, until: Date.now() + COMPACT_QUOTA_COOLDOWN_MS };
+            }
             console.warn('Compact playlist snapshot failed:', error);
             return false;
         }
@@ -234,7 +248,9 @@ export function createPersistence({
         const selection = { listId: state.listId, contentRevision: state.revision, revision: playlistStateRevision, selectedIndex };
         if (playlistCompactRevision !== state.revision && writeCompactPlaylistState(state)) playlistCompactRevision = state.revision;
         try {
-            localStorage.setItem(PLAYER_SELECTION_SNAPSHOT_KEY, JSON.stringify(selection));
+            const stamp = JSON.stringify(selection);
+            localStorage.setItem(PLAYER_SELECTION_SNAPSHOT_KEY, stamp);
+            scheduledSelection = stamp;
             playlistSelectionCompactRevision = selection.revision;
         } catch (error) { console.warn('Playlist selection snapshot failed:', error); }
         playlistLastSelection = selection;
@@ -243,10 +259,25 @@ export function createPersistence({
         return Promise.resolve(true);
     }
 
+    function selectionStamp() {
+        try { return localStorage.getItem(PLAYER_SELECTION_SNAPSHOT_KEY); }
+        catch (_) { return null; }
+    }
+
+    function flushScheduledSave() {
+        rememberQueuePosition();
+        clearTimeout(playlistStateSaveTimer);
+        playlistStateSaveTimer = null;
+        // Another tab may have saved a newer queue during the debounce window.
+        if (scheduledSelection !== selectionStamp()) return;
+        saveCurrentPlaylist();
+    }
+
     function schedulePlaylistStateSave(contentChanged = false) {
         if (contentChanged) playlistStructureDirty = true;
         clearTimeout(playlistStateSaveTimer);
-        playlistStateSaveTimer = setTimeout(() => saveCurrentPlaylist(), 120);
+        if (playlistStateSaveTimer === null) scheduledSelection = selectionStamp();
+        playlistStateSaveTimer = setTimeout(flushScheduledSave, 120);
     }
 
     function readCompactPlaylistState() {
@@ -331,7 +362,7 @@ export function createPersistence({
                         fileHandle: item.handle || null,
                         needsFile: true,
                         sourceKey: normalizeImportKey(relativePath),
-                        asset: { ...createImportPathFields(relativePath, String(item.name || '')), id: `asset-${importsService.importAssetSequence++}`, file: null, handle: item.handle || null, kind: 'audio', size: Number(item.size || 0), lastModified: Number(item.lastModified || 0) },
+                        asset: { ...createImportPathFields(relativePath, String(item.name || '')), id: importsService.nextImportAssetId(), file: null, handle: item.handle || null, kind: 'audio', size: Number(item.size || 0), lastModified: Number(item.lastModified || 0) },
                         lrcFile: null,
                         sliFile: null,
                         lrcStatus: 'none',
@@ -350,16 +381,15 @@ export function createPersistence({
                     })
                 };
             };
-            queueService.playlist = state.tracks.map(restoreTrack);
-            queueService.activePlaylistQueueToken = null;
-            queueService.playlistPendingAdvance = false;
+            const index = state.tracks.length ? Math.max(0, Math.min(state.tracks.length - 1, Number(state.selectedIndex) || 0)) : -1;
+            queueService.replaceQueue(state.tracks.map(restoreTrack), { index });
             playlistPersistenceQueue = queueService.playlist;
             playlistPersistenceId = state.listId || window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-            queueService.curIdx = state.tracks.length ? Math.max(0, Math.min(state.tracks.length - 1, Number(state.selectedIndex) || 0)) : -1;
             if (state.manual) queueService.restoreManualState({
                 current: state.manual.current ? restoreTrack(state.manual.current) : null,
                 pending: state.manual.pending.map(restoreTrack)
             });
+            rememberQueuePosition();
             playlistViewService.renderPlaylist();
             const currentTrack = queueService.playlist[queueService.curIdx] || queueService.playlist[0];
             if (!currentTrack) return;
@@ -395,7 +425,16 @@ export function createPersistence({
         initialize() {
             if (initialized) return;
             initialized = true;
-            window.addEventListener('pagehide', () => saveCurrentPlaylist());
+            rememberQueuePosition();
+            scheduledSelection = selectionStamp();
+            window.addEventListener('pagehide', () => {
+                // Capture selection changes made before the view schedules its save.
+                if (playlistStateSaveTimer !== null || savedQueueRevision !== queueService.queueRevision
+                    || savedIndex !== queueService.curIdx) flushScheduledSave();
+            });
+            window.document.addEventListener('visibilitychange', () => {
+                if (window.document.hidden && playlistStateSaveTimer !== null) flushScheduledSave();
+            });
 
             restoreSavedPlaylist();
         }

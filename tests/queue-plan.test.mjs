@@ -45,7 +45,7 @@ test('explicit base selection preserves pending manual entries without duplicati
 
 test('shuffle consumes a full round, reuses peeks and avoids boundary repeats', () => {
     const state = plan();
-    const draw = () => state.nextIndex(1, null, () => 0.6);
+    const draw = () => state.nextIndex(1, () => 0.6);
     const round = [state.index];
     for (let i = 0; i < 11; i++) {
         const index = draw();
@@ -60,17 +60,17 @@ test('shuffle consumes a full round, reuses peeks and avoids boundary repeats', 
     }
 });
 
-test('shuffle ignores obsolete prefetch locks and never shuffles an enqueued album', () => {
+test('shuffle keeps repeated previews stable and preserves enqueued album order', () => {
     const state = plan(); state.enqueue([track(20), track(21)]);
-    assert.equal(state.items[state.nextIndex(1, 2)].songId, 20); advance(state);
-    assert.equal(state.items[state.nextIndex(1, 2)].songId, 21); advance(state);
-    assert.equal(state.nextIndex(1, 2, () => 0), 1);
-    assert.equal(state.nextIndex(1, 0, () => 0), 1);
+    assert.equal(state.items[state.nextIndex(1)].songId, 20); advance(state);
+    assert.equal(state.items[state.nextIndex(1)].songId, 21); advance(state);
+    assert.equal(state.nextIndex(1, () => 0), 1);
+    assert.equal(state.nextIndex(1, () => 0), 1);
 });
 
 test('shuffle preserves consumed entries across append, removal and reordering', () => {
     const p = plan();
-    p.select(p.nextIndex(1, null, () => 0));
+    p.select(p.nextIndex(1, () => 0));
     p.appendBaseTracks([track(4), track(5)]);
     p.removeBaseTrack(2);
     p.sortBaseTracks((a, b) => b.songId - a.songId);
@@ -175,17 +175,49 @@ function queueFixture(t) {
         isPlaybackActionCurrent: (value, item) => value === token && (!item || queue.playlist[queue.curIdx] === item),
         setPlaybackStatus: value => { playback.playbackState.status = value; }, getActiveCustomLoop: () => null, getCurrentTime: () => 0,
         startAudio: () => played.push('replay') };
-    queue = createQueue({ playback, content: { setMainMusicEntityLinks() {}, updateMusicMiniPlayer() {},
+    const onlinePlaylist = { resolveSyncedSelection: index => index, finishSyncedEmptyQueue: () => false };
+    queue = createQueue({ playback, imports: { showImportSummary() {} }, content: { setMainMusicEntityLinks() {}, updateMusicMiniPlayer() {},
         clearMusicQueueFeedback() { feedbackClears.push(true); } },
         covers: { setMainCover() {} }, debug: { log() {} }, dom: { el: { title: {}, img: { style: {} }, modeBtn: modeButton } },
-        onlinePlaylist: { resolveSyncedSelection: index => index, finishSyncedEmptyQueue: () => false }, persistence: { schedulePlaylistStateSave() {}, schedulePlaylistTrackSave() {} },
+        onlinePlaylist, persistence: { schedulePlaylistStateSave() {}, schedulePlaylistTrackSave() {} },
         playlistView: { renderPlaylist() {}, ensurePlaylistRenderedAndActive() {} },
-        prefetch: { hasLockedNextPreloadTarget: () => false, nextPreloadKind: 'none', nextPreloadStatus: 'idle',
+        prefetch: { hasLockedNextPreloadTarget: () => false, keepOnlyNextTarget() {}, resetPrefetchAttempt() {},
             prefetchUpcomingNeteaseDetails() {}, cancelNextPreload() {}, prewarmNextNeteaseSongUrl() {}, retargetNextPreload() {} },
         onlinePlayback: { playNeteaseSong: async song => played.push(song.id) }
     });
-    queue.playlist = [track(1), track(2), track(3)]; queue.curIdx = 0; queue.initialize();
-    return { queue, played, stopped, feedbackClears, elements, playback, modeButton };
+    queue.replaceQueue([track(1), track(2), track(3)], { index: 0 }); queue.initialize();
+    return { queue, played, stopped, feedbackClears, elements, playback, modeButton, onlinePlaylist };
+}
+
+for (const action of ['resume', 'replace', 'cancel', 'incomplete']) {
+    test('waiting for a playlist page: ' + action, async t => {
+        const f = queueFixture(t), queue = f.queue;
+        queue.replaceQueue([track(1)], { importToken: 'old', index: 0 });
+        const data = f.onlinePlaylist.currentPlaylistData = {
+            imported: true, importToken: 'old', queueRef: queue.basePlaylist, loading: true
+        };
+        queue.handleNext();
+        assert.equal(queue.playlistPendingAdvance, true);
+        if (action === 'incomplete') {
+            data.loading = false;
+            data.tracksLoadIncomplete = true;
+            queue.settlePlaylistAdvance(data);
+            assert.equal(f.playback.playbackState.status, 'paused');
+        } else {
+            queue.pausePlaylistAdvance();
+            queue.appendBaseTracks([track(2)]);
+            queue.settlePlaylistAdvance(data);
+            assert.equal(queue.curIdx, 0);
+            if (action === 'replace') queue.replaceQueue([track(3)], { index: 0 });
+            if (action === 'cancel') queue.cancelPlaylistAdvance(data);
+            assert.equal(queue.resumePlaylistAdvance(), action === 'resume');
+            queue.settlePlaylistAdvance(data);
+            queue.settlePlaylistAdvance(data);
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(f.played, action === 'resume' ? [2] : []);
+        assert.equal(queue.playlistPendingAdvance, false);
+    });
 }
 
 test('only base structure mutations change the base revision, not temporary history or selection', () => {
@@ -233,7 +265,7 @@ test('clearing temporary pending never stops current audio or changes the active
 
 test('replacing the base list clears any feedback from the previous queue', t => {
     const f = queueFixture(t), clears = f.feedbackClears.length;
-    f.queue.playlist = [track(50)];
+    f.queue.replaceQueue([track(50)]);
     assert.equal(f.feedbackClears.length, clears + 1);
     assert.equal(f.queue.basePlaylist[0].songId, 50);
 });
@@ -267,7 +299,7 @@ test('one shared replacement prompt allows only the latest replacement request t
 test('replacement approval cannot replace a different queue created while the prompt was open', async t => {
     const f = queueFixture(t), dialog = replacementDialog(f), q = f.queue;
     q.enqueueTemporary([track(10)]);
-    const pending = q.confirmReplaceQueue(); q.playlist = [track(99)]; dialog.close('replace');
+    const pending = q.confirmReplaceQueue(); q.replaceQueue([track(99)]); dialog.close('replace');
     assert.equal(await pending, false); assert.equal(q.basePlaylist[0].songId, 99);
 });
 test('song lookup indexes every duplicate occurrence and follows base and manual structural changes', () => {

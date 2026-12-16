@@ -48,6 +48,78 @@ function fixture(t, count) {
         sharedDigits: () => elements.get('root').style['--playlist-shared-index-digits'] };
 }
 
+function enableVirtualLayout(f) {
+    f.host.CSS = { supports: () => true };
+    const root = f.elements.get('root');
+    root.clientHeight = 600;
+    root.scrollTop = 0;
+    f.container.getBoundingClientRect = () => ({ top: -root.scrollTop });
+    return root;
+}
+
+test('base list switches at 3000, releases virtual listeners when shrinking and keeps all tracks', t => {
+    const f = fixture(t, 2999);
+    const root = enableVirtualLayout(f);
+    f.view.renderPlaylist();
+    assert.equal(f.rows().length, 2999);
+    f.queue.playlist.push(f.track(2999));
+    f.view.appendPlaylistRows(2999);
+    assert.equal(f.view.getRenderedPlaylistLength(), 3000);
+    assert.equal(f.rows().length, 0);
+    root.classList.add('show');
+    f.view.observePlaylistCovers();
+    assert.ok(f.rows().length > 0 && f.rows().length < 300);
+    f.queue.playlist.pop();
+    f.view.renderPlaylist();
+    assert.equal(f.rows().length, 2999);
+    assert.equal(f.container.listeners.get('keydown').size, 0);
+    assert.equal(f.requests.length, 0);
+});
+
+test('recycled buttons follow the new track and offscreen metadata enters search', t => {
+    const f = fixture(t, 5000);
+    const root = enableVirtualLayout(f);
+    root.classList.add('show');
+    f.view.renderPlaylist();
+    const old = f.rows()[0];
+    root.scrollTop = 20000;
+    root.dispatchEvent({ type: 'scroll' });
+    assert.ok(f.rows().includes(old));
+    assert.ok(old._queueIndex > 100);
+    f.click(old);
+    assert.deepEqual(f.plays, [old._queueIndex]);
+    assert.equal(old._track, f.queue.playlist[old._queueIndex]);
+    f.view.setSearchQuery('unique');
+    assert.equal(f.rows().length, 0);
+    f.queue.playlist[4012].name = 'unique';
+    f.view.refreshPlaylistItem(4012);
+    assert.deepEqual(f.rows().map(row => row._queueIndex), [4012]);
+    root.classList.remove('show');
+    f.view.pausePlaylistCovers();
+    f.view.setSearchQuery('');
+    root.classList.add('show');
+    f.view.observePlaylistCovers();
+    assert.ok(f.rows().length > 0 && f.rows().length < 300);
+    assert.equal(f.requests.length, 0);
+});
+
+test('sync while searching anchors to a surviving match after a title changes', t => {
+    const f = fixture(t, 3000);
+    const root = enableVirtualLayout(f);
+    root.classList.add('show');
+    root.getBoundingClientRect = () => ({ top: 0, bottom: 600 });
+    f.queue.playlist[1].name = 'match old';
+    f.queue.playlist[2].name = 'match next';
+    f.view.renderPlaylist();
+    f.view.setSearchQuery('match');
+    root.scrollTop = 30;
+    for (const row of f.rows()) row.getBoundingClientRect = () => ({ top: 0, bottom: 55 });
+    f.queue.playlist[1].name = 'renamed';
+    f.view.renderPlaylist({ preservePosition: true });
+    assert.deepEqual(f.rows().map(row => row._queueIndex), [2]);
+    assert.equal(root.scrollTop, 30);
+});
+
 function usePlaybackPlan(f) {
     const model = new PlaybackPlan();
     model.reset(f.queue.playlist);
@@ -223,6 +295,19 @@ test('clearing restores the old scroll and locating a filtered current track cle
     f.view.scrollPlaylistToCurrent();
     assert.equal(scrolled, true); assert.equal(f.elements.get('search').value, '');
     assert.equal(f.queue.curIdx, 8); assert.deepEqual(f.plays, []);
+});
+
+test('reduced motion makes both playlist jumps instant', t => {
+    const f = fixture(t, 12);
+    f.host.matchMedia = query => ({ matches: query.includes('prefers-reduced-motion') });
+    f.queue.curIdx = 8;
+    f.view.renderPlaylist();
+    const moves = [];
+    f.rows()[8].scrollIntoView = options => moves.push(options);
+    f.elements.get('root').scrollTo = options => moves.push(options);
+    f.view.scrollPlaylistToCurrent();
+    f.view.scrollPlaylistToTop();
+    assert.deepEqual(moves, [{ behavior: 'instant', block: 'center' }, { top: 0, behavior: 'instant' }]);
 });
 
 test('clearing at the top avoids a redundant scroll write after DOM updates', t => {

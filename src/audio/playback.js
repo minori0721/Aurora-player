@@ -1,4 +1,3 @@
-import { getNeteaseSongArtists } from '../lyrics/matching.js';
 import { checkAudioSize, completeAudioLimit, createMediaTransport, pcmSizeEstimate, readAudioDuration, readPlaybackPreference } from './media.js';
 import { createMediaSession } from './media-session.js';
 import { fmtTime } from '../shared/text.js';
@@ -13,7 +12,6 @@ export function createPlayback({
     download: downloadService,
     loop: loopService,
     lyrics: lyricsService,
-    onlinePlaylist: onlinePlaylistService,
     queue: queueService,
     render: renderService
 } = {}) {
@@ -75,11 +73,19 @@ export function createPlayback({
 
     let pendingTransportPlay = null;
 
-    let pausedPlaylistAdvance = null;
 
     const PLAYBACK_STATUSES = new Set(['idle', 'loading', 'playing', 'paused', 'error']);
 
-    let playbackState = { status: 'idle', startTime: 0, pauseTime: 0, isPlaying: false, duration: 0, error: '' };
+    const playbackState = { status: 'idle', startTime: 0, pauseTime: 0, isPlaying: false, duration: 0, error: '' };
+
+    const stateView = Object.freeze({
+        get status() { return playbackState.status; },
+        get isPlaying() { return playbackState.isPlaying; },
+        get startTime() { return playbackState.startTime; },
+        get pauseTime() { return playbackState.pauseTime; },
+        get duration() { return playbackState.duration; },
+        get error() { return playbackState.error; }
+    });
 
     let currentAbortController = null;
 
@@ -176,6 +182,15 @@ export function createPlayback({
             domService.el.totalTime.textContent = fmtTime(media.duration);
             mediaSession.sync();
         };
+        const waitForNetwork = (error, manual) => {
+            if (session.resumeOnline) return;
+            session.resumeOnline = () => {
+                window.removeEventListener('online', session.resumeOnline);
+                session.resumeOnline = null;
+                if (current() && playbackWantsPlay && navigator.onLine !== false) recover(error, manual);
+            };
+            window.addEventListener('online', session.resumeOnline);
+        };
         const recover = async (error, manual = false) => {
             if (!current() || session.recovering || error?.name === 'AbortError') return;
             if (error?.name === 'NotAllowedError') {
@@ -184,20 +199,18 @@ export function createPlayback({
                 return;
             }
             session.pendingError = error;
-            if (navigator.onLine === false) {
+            const offline = navigator.onLine === false;
+            if (offline && !manual) {
                 setPlaybackStatus(playbackWantsPlay ? 'loading' : 'paused');
-                if (!session.resumeOnline) {
-                    session.resumeOnline = () => {
-                        window.removeEventListener?.('online', session.resumeOnline);
-                        session.resumeOnline = null;
-                        if (current() && playbackWantsPlay) recover(error, manual);
-                    };
-                    window.addEventListener?.('online', session.resumeOnline);
-                }
+                waitForNetwork(error, false);
                 return;
             }
             if (!playbackWantsPlay) { setPlaybackStatus('paused'); return; }
             if (session.fallbackUsed && !manual) { setPlaybackStatus('error', { error: error.message }); return; }
+            if (session.resumeOnline) {
+                window.removeEventListener('online', session.resumeOnline);
+                session.resumeOnline = null;
+            }
             session.pendingError = null;
             session.fallbackUsed = true;
             playbackState.pauseTime = getCurrentTime();
@@ -210,6 +223,7 @@ export function createPlayback({
                 if (!current()) return;
                 session.failure = failure;
                 session.recovering = false;
+                if (offline && navigator.onLine === false && playbackWantsPlay) waitForNetwork(failure, true);
                 setPlaybackStatus('error', { error: failure.message });
                 debugService.log(`完整加载失败: ${failure.message}`, 'error');
             }
@@ -222,7 +236,7 @@ export function createPlayback({
             },
             duration: syncDuration,
             progress() {
-                if (current() && playbackState.duration) domService.el.bufferLine.style.width = `${Math.min(100, media.bufferedEnd() / playbackState.duration * 100)}%`;
+                if (current() && playbackState.duration) domService.el.bufferLine.style.setProperty('--buffered', `${Math.min(100, media.bufferedEnd() / playbackState.duration * 100)}%`);
             },
             seek() { if (current()) { playbackState.pauseTime = media.time; mediaSession.sync(); renderService.scheduleRender(true); lyricsService.syncWordLyricPlayback(); } },
             suspended: () => !playbackWantsPlay || actx.state !== 'running',
@@ -233,6 +247,7 @@ export function createPlayback({
                 if (queueService.playMode === 2 || loopService.preparingLoop) {
                     setPlaybackStatus('loading');
                     if (queueService.playMode === 2) activateCompleteAudio('单曲无缝循环', 0).catch(recover);
+                    else session.waitingForLoop = true;
                 } else queueService.handleNext();
             }
         });
@@ -272,12 +287,12 @@ export function createPlayback({
         playbackWantsPlay = true;
         transportVersion++;
         pendingTransportPlay = null;
-        pausedPlaylistAdvance = null;
+        queueService.cancelPlaylistAdvance();
         analysisService.cancelPreviewTimer();
         controlsService.cancelProgressDrag();
         analysisService.cancelLoopAnalysisRun();
         lyricsService.cancelLocalLyricSession();
-        downloadService._currentPlaying = null;
+        downloadService.setCurrentTrack(null);
         playbackMetadataController?.abort();
         playbackMetadataController = null;
         _playActionTokenSeed = (_playActionTokenSeed || 0) + 1;
@@ -288,15 +303,13 @@ export function createPlayback({
     function setCurrentDownloadTrack(track, token, netease = !!track?.netease) {
         if (!track || !isPlaybackActionCurrent(token)) return;
         const songData = track.songData || (netease ? track : null);
-        downloadService._currentPlaying = {
+        downloadService.setCurrentTrack({
             playToken: token,
             netease,
             songData,
             songId: track.songId || songData?.id || track.id || null,
             name: track.name || songData?.name || '',
-            artists: getNeteaseSongArtists(songData || track).join(', '),
-            file: track.file || null
-        };
+        });
     }
 
     function invalidatePlaybackAction() {
@@ -370,12 +383,7 @@ export function createPlayback({
     function requestPlaybackPause() {
         analysisService.cancelPreviewTimer();
         controlsService.cancelProgressDrag();
-        const data = onlinePlaylistService.currentPlaylistData;
-        if ((queueService.playlistPendingAdvance || data?.pendingAdvance) && data?.queueRef === (queueService.basePlaylist)) {
-            pausedPlaylistAdvance = { data, queue: queueService.playlist, index: queueService.curIdx };
-        }
-        queueService.playlistPendingAdvance = false;
-        if (data?.queueRef === (queueService.basePlaylist)) data.pendingAdvance = false;
+        queueService.pausePlaylistAdvance();
         if (playbackState.isPlaying) playbackState.pauseTime = getCurrentTime();
         stopAudio('paused', { preserveLoad: true });
     }
@@ -386,18 +394,15 @@ export function createPlayback({
         if (playbackState.isPlaying || (playbackWantsPlay && (activePlaybackLoad || pendingTransportPlay || queueService.playlistPendingAdvance))) {
             return pendingTransportPlay || Promise.resolve(true);
         }
-        const waiting = pausedPlaylistAdvance;
-        if (waiting && waiting.queue === queueService.playlist && waiting.index === queueService.curIdx && waiting.data === onlinePlaylistService.currentPlaylistData
-            && waiting.data.imported && waiting.data.importToken === queueService.activePlaylistQueueToken) {
-            pausedPlaylistAdvance = null;
+        if (queueService.resumePlaylistAdvance()) {
+            const queue = queueService.playlist;
             playbackWantsPlay = true;
             const version = ++transportVersion;
             const token = _currentPlayActionToken;
-            queueService.playlistPendingAdvance = waiting.data.pendingAdvance = true;
             setPlaybackStatus('loading');
             // Unlock in the user gesture, even if the next metadata batch is still pending.
             const request = unlockAudioContext('playlist-resume').then(unlocked => {
-                if (version !== transportVersion || !isPlaybackActionCurrent(token) || waiting.queue !== queueService.playlist) return false;
+                if (version !== transportVersion || !isPlaybackActionCurrent(token) || queue !== queueService.playlist) return false;
                 if (!unlocked) {
                     requestPlaybackPause();
                     setPlaybackStatus('error', { error: '浏览器阻止了音频播放' });
@@ -410,7 +415,7 @@ export function createPlayback({
                 }
             });
             pendingTransportPlay = request;
-            onlinePlaylistService.settlePlaylistAdvance(waiting.data);
+            queueService.settlePlaylistAdvance();
             return request;
         }
         const load = activePlaybackLoad;
@@ -436,9 +441,9 @@ export function createPlayback({
                 return false;
             }
             if (isPlaybackLoadCurrent(load)) load.resume?.();
-            else if (streamSession?.failure) {
+            else if (streamSession?.failure || streamSession?.pendingError) {
                 const session = streamSession;
-                return session.recover(session.failure, true).then(() => isPlaybackActionCurrent(token) && !!audioBuffer);
+                return session.recover(session.failure || session.pendingError, true).then(() => isPlaybackActionCurrent(token) && !!audioBuffer);
             } else if (audioBuffer || streamSession) startAudio(playbackState.pauseTime);
             return true;
         }).finally(() => {
@@ -455,7 +460,8 @@ export function createPlayback({
     }
 
     function togglePlayback() {
-        if (playbackState.isPlaying || playbackWantsPlay && (activePlaybackLoad || pendingTransportPlay || queueService.playlistPendingAdvance)) {
+        if (playbackState.isPlaying || playbackWantsPlay && (activePlaybackLoad || pendingTransportPlay
+            || queueService.playlistPendingAdvance || streamSession?.waitingForLoop)) {
             requestPlaybackPause();
         } else return requestPlaybackPlay();
     }
@@ -634,7 +640,7 @@ export function createPlayback({
 
     function updatePlayIcon() {
         const canPause = playbackState.isPlaying || playbackWantsPlay
-            && (playbackState.status === 'loading' || !!pendingTransportPlay);
+            && (playbackState.status === 'loading' && !streamSession?.pendingError || !!pendingTransportPlay);
         // Material Icons play/pause paths, adapted SVG wrappers; Apache-2.0, see THIRD_PARTY_NOTICES.txt.
         domService.el.playBtn.innerHTML = canPause ? '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
         domService.el.playBtn.setAttribute('aria-label', canPause ? '暂停' : '播放');
@@ -660,15 +666,22 @@ export function createPlayback({
         return nextStatus;
     }
 
+    function commitDecodedAudio(token, buffer) {
+        assertPlaybackActionCurrent(token);
+        audioBuffer = buffer;
+        playbackState.duration = buffer.duration;
+        domService.el.totalTime.textContent = fmtTime(buffer.duration);
+    }
+
     function resetPlaybackTimeline() {
+        audioBuffer = null;
         playbackState.startTime = 0;
         playbackState.pauseTime = 0;
         playbackState.duration = 0;
-        renderService._lastTimeStr = '00:00';
-        domService.el.currTime.textContent = '00:00';
+        renderService.showCurrentTime(0);
         domService.el.totalTime.textContent = '00:00';
         renderService.setPlaybackProgress(0);
-        domService.el.bufferLine.style.width = '0%';
+        domService.el.bufferLine.style.setProperty('--buffered', '0%');
         mediaSession.sync();
         updateEngineLabel();
     }
@@ -687,9 +700,15 @@ export function createPlayback({
     return {
         get _currentPlayActionToken() { return _currentPlayActionToken; },
         get audioBuffer() { return audioBuffer; },
-        set audioBuffer(value) { audioBuffer = value; },
+        commitDecodedAudio,
         get sourceNode() { return sourceNode; },
         get isStreaming() { return !!streamSession; },
+        resumeAfterLoopCancellation(token) {
+            const session = streamSession;
+            if (!session?.waitingForLoop || session.token !== token || loopService.preparingLoop) return;
+            session.waitingForLoop = false;
+            if (playbackWantsPlay && session.media.ended && queueService.playMode !== 2) queueService.handleNext();
+        },
         get canWarmNextStream() { return !streamSession || streamSession.media.bufferedEnd() >= Math.min(playbackState.duration, getCurrentTime() + 5); },
         get hasAudio() { return !!audioBuffer || !!streamSession; },
         get playbackPreference() { return playbackPreference; },
@@ -711,12 +730,30 @@ export function createPlayback({
         unlockAudioContext,
         get playbackWantsPlay() { return playbackWantsPlay; },
         get transportVersion() { return transportVersion; },
-        get playbackState() { return playbackState; },
+        playbackState: stateView,
         get audioContextRunning() { return actx.state === 'running'; },
-        get currentAbortController() { return currentAbortController; },
-        set currentAbortController(value) { currentAbortController = value; },
-        get playbackMetadataController() { return playbackMetadataController; },
-        set playbackMetadataController(value) { playbackMetadataController = value; },
+        cancelAccountLoad() {
+            if (!currentAbortController) return;
+            currentAbortController.abort();
+            currentAbortController = null;
+            if (playbackState.status === 'loading') setPlaybackStatus('paused');
+        },
+        beginLoadRequest() {
+            currentAbortController?.abort();
+            return currentAbortController = new AbortController();
+        },
+        releaseLoadRequest(controller) {
+            if (currentAbortController === controller) currentAbortController = null;
+        },
+        beginMetadataRequest() {
+            playbackMetadataController?.abort();
+            return playbackMetadataController = new AbortController();
+        },
+        releaseMetadataRequest(controller) {
+            if (playbackMetadataController !== controller) return false;
+            playbackMetadataController = null;
+            return true;
+        },
         beginPlaybackAction,
         setCurrentDownloadTrack,
         invalidatePlaybackAction,

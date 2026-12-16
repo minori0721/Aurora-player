@@ -680,7 +680,7 @@ test('persistence saves and restores manual current and pending independently of
     }
     t.mock.method(console, 'warn', () => {});
     const queue = {
-        get playlist() { return model.items; }, set playlist(value) { model.reset(value); },
+        get playlist() { return model.items; }, replaceQueue(value, { index }) { model.reset(value); model.setIndex(index); },
         get basePlaylist() { return model.base; }, get baseCurIdx() { return model.baseIndex; },
         get curIdx() { return model.index; }, set curIdx(value) { model.setIndex(value); },
         get manualState() { return { current: model.isTemporary ? model.current : null, pending: model.pending }; },

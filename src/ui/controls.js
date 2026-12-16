@@ -1,4 +1,3 @@
-import { fmtTime } from '../shared/text.js';
 import { createToolbarVisibility } from './toolbar-visibility.js';
 import { createEffectsMenu } from './effects-menu.js';
 import { createTrackHeaderLayout } from './track-header.js';
@@ -42,7 +41,7 @@ export function createControls({
         const pct = Math.max(0, Math.min(1, x / rect.width));
         const target = pct * playbackService.playbackState.duration;
         renderService.setPlaybackProgress(pct);
-        domService.el.currTime.textContent = fmtTime(target);
+        renderService.showCurrentTime(target);
         return target;
     }
 
@@ -52,9 +51,9 @@ export function createControls({
         cancelProgressDrag();
         if (!snapshot || snapshot.token !== playbackService._currentPlayActionToken
             || snapshot.track !== queueService.playlist[queueService.curIdx]) return;
-        playbackService.seekAudio(playbackService.playbackState.pauseTime);
+        playbackService.seekAudio(snapshot.time);
         if(wasPlayingBeforeDrag) {
-            playbackService.startAudio(playbackService.playbackState.pauseTime);
+            playbackService.startAudio(snapshot.time);
         } else playbackService.setPlaybackStatus('paused');
     }
 
@@ -64,12 +63,10 @@ export function createControls({
         volTimer = setTimeout(() => panelsService.setFloatingPanel('vol-popup', false), 2000);
     }
 
-    function updateUI(t) { domService.el.currTime.textContent = fmtTime(t); renderService.setPlaybackProgress(t / playbackService.playbackState.duration); }
+    function updateUI(t) { renderService.showCurrentTime(t); renderService.setPlaybackProgress(t / playbackService.playbackState.duration); }
 
     function seekFromKeyboard(time) {
-        const playing = playbackService.playbackWantsPlay || playbackService.playbackState.isPlaying;
         playbackService.seekAudio(time);
-        if (playing) playbackService.startAudio(time);
         updateUI(time);
     }
 
@@ -115,7 +112,7 @@ export function createControls({
                 progressDragSnapshot = { token: playbackService._currentPlayActionToken, buffer: playbackService.audioBuffer, track: queueService.playlist[queueService.curIdx] };
                 try { domService.el.progBg.setPointerCapture(e.pointerId); } catch (_) {}
                 if(wasPlayingBeforeDrag) playbackService.stopAudio('paused');
-                playbackService.playbackState.pauseTime = handleProgressSeek(e);
+                progressDragSnapshot.time = handleProgressSeek(e);
                 e.preventDefault();
             });
 
@@ -126,7 +123,7 @@ export function createControls({
                     cancelProgressDrag();
                     return;
                 }
-                playbackService.playbackState.pauseTime = handleProgressSeek(e);
+                progressDragSnapshot.time = handleProgressSeek(e);
                 e.preventDefault();
             });
 

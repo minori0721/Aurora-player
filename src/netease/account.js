@@ -15,16 +15,13 @@ export function createAuth({
     content: contentService,
     debug: debugService,
     dom: domService,
-    download: downloadService,
-    myPlaylists: myPlaylistsService,
     onlinePlaylist: onlinePlaylistService,
-    playback: playbackService,
     prefetch: prefetchService,
     publicProfile: publicProfileService,
     resolver: resolverService,
     queue: queueService,
     songActions: songActionsService,
-    cloud: cloudService
+    onAccountChanged
 } = {}) {
     // ========== 网易云登录系统 ==========
     let neteaseUser = null;
@@ -67,12 +64,6 @@ export function createAuth({
 
     function advanceAuthGeneration() {
         authGeneration++;
-        songActionsService?.reset();
-        cloudService?.reset();
-        const generation = authGeneration;
-        Promise.resolve().then(() => {
-            if (generation === authGeneration) songActionsService?.setCurrentTrack(queueService?.currentTrack);
-        });
         loginStatusRequest = null;
         loginStatusConfirmed = null;
         loginStatus = neteaseCookie ? 'pending' : 'guest';
@@ -84,19 +75,8 @@ export function createAuth({
         vipInfoRequest = null;
         vipInfoPending = false;
         neteaseVipType = 0;
-        downloadService.cancelDownloadProbes();
-        onlinePlaylistService.cancelPlaylistLoad('auth-changed');
         abortAccountRequests();
-        prefetchService.cancelNextPreload();
-        if (playbackService.currentAbortController) {
-            playbackService.currentAbortController.abort();
-            playbackService.currentAbortController = null;
-            if (playbackService.playbackState.status === 'loading' && typeof playbackService.setPlaybackStatus === 'function') playbackService.setPlaybackStatus('paused');
-        }
-        cacheService.clearAccountJsonCache();
-        resolverService.clearNeteaseResolvedAudioCache();
-        prefetchService.resetNeteaseDetailPrefetchState();
-        myPlaylistsService.reset();
+        onAccountChanged(authGeneration);
         return authGeneration;
     }
 

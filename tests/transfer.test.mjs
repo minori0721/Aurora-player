@@ -52,6 +52,33 @@ function prefetchFixture(size = 1024, lyrics) {
     return { prefetch, auth, queue, calls, resolver, transfers, resolved, playback };
 }
 
+test('repeated progress updates share one URL, audio and lyric request', async () => {
+    const ids = [];
+    const f = prefetchFixture(1024, { prefetchLyricById(id) { ids.push(id); }, cancelLyricPrefetch() {} });
+    f.prefetch.onPlaybackProgress(26);
+    assert.equal(f.calls.urls, 0);
+    for (let i = 0; i < 120; i++) f.prefetch.onPlaybackProgress(9);
+    await f.prefetch.nextSongFetchPromise;
+    f.prefetch.onPlaybackProgress(3);
+    assert.equal(f.calls.urls, 1);
+    assert.equal(f.calls.bodies, 1);
+    assert.deepEqual(ids, [2]);
+    f.prefetch.beginOnlineTrack(2);
+    assert.ok((await f.prefetch.takeNeteasePreload(2)).ab);
+    assert.equal(f.calls.bodies, 1);
+});
+
+test('local handoff consumes the selected file once', async () => {
+    const f = prefetchFixture();
+    const bytes = new ArrayBuffer(8);
+    const track = { name: 'local.wav', file: { size: 8, arrayBuffer: async () => bytes } };
+    f.queue.playlist[1] = track;
+    f.prefetch.onPlaybackProgress(10);
+    assert.equal(await f.prefetch.takeLocalPreload(1, track), bytes);
+    assert.equal(await f.prefetch.takeLocalPreload(1, track), null);
+    assert.equal(f.calls.urls, 0);
+});
+
 test('lyrics start with full next-audio prefetch, not URL prewarm, and do not delay the audio', async () => {
     const ids = []; let active = false;
     const lyrics = { prefetchLyricById(id) { ids.push(id); active = true; }, cancelLyricPrefetch() { active = false; } };
