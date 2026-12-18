@@ -5,7 +5,7 @@ const MAX_GROUP_PAUSE_MS = 1200;
 const MAX_EXACT_CHARACTERS = 768;
 
 export const normalizeLyricText = text => String(text || '').normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
-const isCredit = text => /^\s*(?:作[词詞曲]|[编編]曲|Lyricist|Lyrics|Composer|Composed|Arranger|Arranged)\s*[:：]/i.test(text);
+export const isCredit = text => /^\s*(?:作[词詞曲]|[编編]曲|Lyricist|Lyrics|Composer|Composed|Arranger|Arranged)\s*[:：]/i.test(text);
 const wordText = row => row.words.map(word => word.txt).join('');
 const timed = rows => rows.filter(row => Number.isFinite(row.t) && row.t >= 0);
 const uniqueText = rows => [...new Set(rows)].map(row => row.txt).filter(Boolean).join(' ');

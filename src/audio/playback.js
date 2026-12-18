@@ -238,7 +238,7 @@ export function createPlayback({
             progress() {
                 if (current() && playbackState.duration) domService.el.bufferLine.style.setProperty('--buffered', `${Math.min(100, media.bufferedEnd() / playbackState.duration * 100)}%`);
             },
-            seek() { if (current()) { playbackState.pauseTime = media.time; mediaSession.sync(); renderService.scheduleRender(true); lyricsService.syncWordLyricPlayback(); } },
+            seek() { if (current()) { playbackState.pauseTime = media.time; mediaSession.sync(); renderService.scheduleRender(true); lyricsService.syncWordLyricPlayback(true); } },
             suspended: () => !playbackWantsPlay || actx.state !== 'running',
             error: recover,
             ended() {
@@ -726,6 +726,8 @@ export function createPlayback({
         assertPcmBudget,
         seekAudio,
         get gainNode() { return gainNode; },
+        get lyricSampleSource() { return streamSession && onlineResource?.lyricSampleSource; },
+        get streamSource() { return streamSession?.media.analysisSource; },
         get analyser() { return analyser; },
         unlockAudioContext,
         get playbackWantsPlay() { return playbackWantsPlay; },

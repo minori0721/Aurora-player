@@ -5,7 +5,7 @@ import { createLyricWrapping } from './wrapping.js';
 export const LYRIC_RESUME_DELAY_MS = 6000;
 const SCROLL_SETTLE_MS = 180;
 
-export function createLyricViewport(viewport, { content, returnButton, timeHint, seek, isPlaying, alignmentTarget = null, layoutTarget = null, controlsTarget = null,
+export function createLyricViewport(viewport, { content, returnButton, timeHint, seek, isPlaying, audioTime = t => t, alignmentTarget = null, layoutTarget = null, controlsTarget = null,
     environment = window, document: doc = document } = {}) {
     let lines = [], centers = [], geometry = [], active = -1, preview = null, browsing = false, disposed = false;
     let anticipated = -1;
@@ -107,7 +107,7 @@ export function createLyricViewport(viewport, { content, returnButton, timeHint,
     };
 
     function showTime(index) {
-        const time = Number(lines[index]?.dataset.time);
+        const time = audioTime(Number(lines[index]?.dataset.time));
         timeHint.hidden = !Number.isFinite(time) || time < 0;
         if (!timeHint.hidden) {
             if (shownTime !== time) {
@@ -331,7 +331,7 @@ export function createLyricViewport(viewport, { content, returnButton, timeHint,
         // Commit the transport and active row before allowing a single positioning pass.
         selecting = true;
         let accepted;
-        try { accepted = seek(time) !== false; }
+        try { accepted = seek(audioTime(time)) !== false; }
         finally { selecting = false; }
         if (disposed || stamp !== generation) return;
         if (accepted) returnToCurrent();

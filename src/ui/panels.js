@@ -7,7 +7,8 @@ export function createPanels({
 } = {}) {
     const compact = window.matchMedia('(max-width: 900px)');
     const sheets = new Map([
-        ['analyze-panel', 'analysis-sheet', '智能分析'], ['loop-panel', 'loop-sheet', '循环设定']
+        ['analyze-panel', 'analysis-sheet', '智能分析'], ['loop-panel', 'loop-sheet', '循环设定'],
+        ['sync-panel', 'sync-sheet', '歌词同步']
     ].map(([id, prefix, label]) => [id, createBottomSheet({
         panel: document.getElementById(id), header: document.getElementById(`${prefix}-header`),
         handle: document.getElementById(`${prefix}-handle`), body: document.getElementById(`${prefix}-body`),
@@ -17,7 +18,7 @@ export function createPanels({
     const floatingPanels = new Map([
         ['playlist-sidebar', 'toggle-list'], ['loop-panel', 'toggle-loop-panel'],
         ['analyze-panel', 'toggle-analyze'], ['vol-popup', 'vol-btn'],
-        ['advanced-menu', 'toggle-advanced']
+        ['advanced-menu', 'toggle-advanced'], ['sync-panel', 'toggle-sync']
     ].map(([id, triggerId]) => {
         const panel = document.getElementById(id);
         panel.hidden = true;

@@ -180,6 +180,7 @@ export function createControls({
                 if (panel) panelsService.setFloatingPanel(panel.id, false);
             });
 
+            document.getElementById('toggle-sync').onclick = () => panelsService.toggleFloatingPanel('sync-panel');
             document.getElementById('toggle-debug').onclick = () => {
                 const dbg = document.getElementById('debug-console');
                 dbg.style.display = (dbg.style.display === 'none' || dbg.style.display === '') ? 'block' : 'none';
@@ -210,7 +211,9 @@ export function createControls({
                         const action = this.dataset.action;
                         panelsService.setFloatingPanel('advanced-menu', false);
 
-                        if (action === 'debug') {
+                        if (action === 'sync') {
+                            panelsService.toggleFloatingPanel('sync-panel');
+                        } else if (action === 'debug') {
                             const dbg = document.getElementById('debug-console');
                             dbg.style.display = (dbg.style.display === 'none' || dbg.style.display === '') ? 'block' : 'none';
                             debugService.scheduleDebugScroll();

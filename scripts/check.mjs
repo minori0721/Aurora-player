@@ -7,9 +7,9 @@ import { analyze } from 'eslint-scope';
 import { ROOT, buildHtml } from './build.mjs';
 
 const globals = new Set(`window document navigator localStorage sessionStorage indexedDB history location console performance
-    AudioContext ColorThief jsmediatags Image File FileReader Blob Worker XMLHttpRequest URL URLSearchParams ResizeObserver
+    AudioContext OfflineAudioContext ColorThief jsmediatags Image File FileReader Blob Worker XMLHttpRequest URL URLSearchParams ResizeObserver
     IntersectionObserver HTMLElement Element Event MediaMetadata AbortController AbortSignal DOMException TextDecoder TextEncoder
-    ReadableStream Response Request Headers
+    ReadableStream Response Request Headers AudioWorkletNode AudioWorkletProcessor registerProcessor currentTime sampleRate
     Uint8Array Uint16Array Uint32Array Int16Array Float32Array Float64Array ArrayBuffer DataView WeakMap WeakSet Map Set
     Object Reflect Array String Number Boolean Math Date Promise Error TypeError RangeError JSON RegExp Symbol Infinity
     NaN undefined globalThis fetch alert confirm matchMedia setTimeout clearTimeout setInterval clearInterval requestAnimationFrame
@@ -41,7 +41,7 @@ export async function checkSource() {
         const unresolved = scope.globalScope.through.filter(ref => !globals.has(ref.identifier.name));
         if (unresolved.length) throw new Error(`${path.relative(ROOT, file)}: unresolved ${unresolved.map(ref => `${ref.identifier.name}:${ref.identifier.loc.start.line}`).join(', ')}`);
         const imports = ast.body.filter(node => node.type === 'ImportDeclaration').map(node => node.source.value);
-        if (imports.some(name => !name.startsWith('.') && !['aurora:loop-worker', 'aurora:background-worker', 'aurora:cloud-worker'].includes(name))) throw new Error(`Unexpected runtime dependency in ${file}`);
+        if (imports.some(name => !name.startsWith('.') && !['aurora:loop-worker', 'aurora:background-worker', 'aurora:cloud-worker', 'aurora:sync-worker'].includes(name))) throw new Error(`Unexpected runtime dependency in ${file}`);
         graph.set(file, imports.filter(name => name.startsWith('.')).map(name => path.resolve(path.dirname(file), name)));
         for (const statement of ast.body) {
             const factory = statement.type === 'ExportNamedDeclaration' ? statement.declaration : null;

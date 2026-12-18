@@ -16,6 +16,7 @@ export async function buildHtml({ env = process.env, minify = true, cloudflare =
     const worker = await bundle({ ...common, entryPoints: ['src/analysis/worker.js'], format: 'iife', platform: 'browser' });
     const backgroundWorker = await bundle({ ...common, entryPoints: ['src/ui/background-worker.js'], format: 'iife', platform: 'browser' });
     const cloudWorker = await bundle({ ...common, entryPoints: ['src/audio/cloud-worker.js'], format: 'iife', platform: 'browser' });
+    const syncWorker = await bundle({ ...common, entryPoints: ['src/lyrics/sync-worker.js'], format: 'iife', platform: 'browser' });
     const app = await bundle({
         ...common,
         entryPoints: ['src/app.js'],
@@ -24,6 +25,10 @@ export async function buildHtml({ env = process.env, minify = true, cloudflare =
         plugins: [{
             name: 'inline-loop-worker',
             setup(build) {
+                build.onResolve({ filter: /^aurora:sync-worker$/ }, () => ({ path: 'sync-worker', namespace: 'aurora-sync' }));
+                build.onLoad({ filter: /.*/, namespace: 'aurora-sync' }, () => ({
+                    contents: `export const SYNC_WORKER_SOURCE = ${JSON.stringify(syncWorker.outputFiles[0].text)};`, loader: 'js'
+                }));
                 build.onResolve({ filter: /^aurora:loop-worker$/ }, () => ({ path: 'loop-worker', namespace: 'aurora' }));
                 build.onLoad({ filter: /.*/, namespace: 'aurora' }, () => ({
                     contents: `export const LOOP_WORKER_SOURCE = ${JSON.stringify(worker.outputFiles[0].text)};`,

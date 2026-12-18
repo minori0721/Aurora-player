@@ -35,6 +35,7 @@ import { createPorts, installPort, sealPorts } from './shared/ports.js';
 import { bindActions } from './ui/actions.js';
 import { BACKGROUND_WORKER_SOURCE } from 'aurora:background-worker';
 import { CLOUD_WORKER_SOURCE } from 'aurora:cloud-worker';
+import { SYNC_WORKER_SOURCE } from 'aurora:sync-worker';
 
 // Install live interfaces before starting events or asynchronous initialization.
 const ports = createPorts([
@@ -46,7 +47,7 @@ const ports = createPorts([
 installPort(ports.playback, createPlayback(ports));
 installPort(ports.download, createDownload(ports));
 installPort(ports.onlinePlaylist, createOnlinePlaylist(ports));
-installPort(ports.lyrics, createLyrics(ports));
+installPort(ports.lyrics, createLyrics({ ...ports, syncSource: SYNC_WORKER_SOURCE }));
 installPort(ports.auth, createAuth({ ...ports, onAccountChanged: generation => resetAccountServices(ports, generation) }));
 installPort(ports.controls, createControls(ports));
 installPort(ports.debug, createDebug(ports));

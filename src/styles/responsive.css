@@ -145,11 +145,11 @@
     .bottom-sheet-ready .sheet-points { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .bottom-sheet-ready .sheet-points .panel-row { min-width: 0; gap: 6px; font-size: .8rem; }
     .bottom-sheet-ready .sheet-points .panel-input { width: 0; flex: 1; min-width: 0; height: 44px; box-sizing: border-box; }
-    :is(#analyze-panel, #loop-panel).bottom-sheet-ready {
+    :is(#analyze-panel, #loop-panel, #sync-panel).bottom-sheet-ready {
         left: 12px; right: 12px; bottom: max(var(--bottom-sheet-bottom, 12px), calc(12px + env(safe-area-inset-bottom)));
         width: auto; height: var(--bottom-sheet-height); max-height: none; padding: 0; gap: 0; overflow: hidden; border-radius: 20px;
     }
-    :is(#analyze-panel, #loop-panel).bottom-sheet-ready:not(.show) { transform: translateY(calc(100% + var(--bottom-sheet-bottom, 12px) + 16px)); }
+    :is(#analyze-panel, #loop-panel, #sync-panel).bottom-sheet-ready:not(.show) { transform: translateY(calc(100% + var(--bottom-sheet-bottom, 12px) + 16px)); }
     .bottom-sheet-ready .bottom-sheet-header { display: block; position: relative; flex: 0 0 54px; min-height: 54px; touch-action: pan-x pinch-zoom; }
     .bottom-sheet-ready .bottom-sheet-handle { display: block; position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 20px 20px 0 0; background: transparent; cursor: ns-resize; }
     .bottom-sheet-handle > span { position: absolute; top: 6px; left: calc(50% - 18px); width: 36px; height: 4px; border-radius: 2px; background: var(--text-sub); opacity: .5; }
@@ -163,8 +163,8 @@
     /* 保留内边距，避免收拢时改变滚动范围而丢失正文位置。 */
     .bottom-sheet-collapsed .bottom-sheet-body { visibility: hidden; overflow: hidden; }
     .bottom-sheet-settling.bottom-sheet-collapsed .bottom-sheet-body { transition: visibility 0s 180ms; }
-    :is(#analyze-panel, #loop-panel).bottom-sheet-dragging { transition: none; user-select: none; }
-    :is(#analyze-panel, #loop-panel).bottom-sheet-settling { transition: height 180ms ease-out, transform 300ms cubic-bezier(.19, 1, .22, 1); }
+    :is(#analyze-panel, #loop-panel, #sync-panel).bottom-sheet-dragging { transition: none; user-select: none; }
+    :is(#analyze-panel, #loop-panel, #sync-panel).bottom-sheet-settling { transition: height 180ms ease-out, transform 300ms cubic-bezier(.19, 1, .22, 1); }
 
     .playlist-sidebar {
         width: 100%; max-width: 100%;

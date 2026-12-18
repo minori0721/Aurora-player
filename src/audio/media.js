@@ -67,6 +67,7 @@ export function createMediaTransport(url, { element = document.createElement('au
         get disposed() { return disposed; },
         get duration() { return Number.isFinite(element.duration) ? element.duration : 0; },
         get time() { return Number(element.currentTime || 0); },
+        get analysisSource() { return source; },
         get ended() { return element.ended; },
         bufferedEnd,
         observe(next) { callbacks = next; },

@@ -22,9 +22,12 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/playlist/file-picker.js` | Android 标准文件选择、取消保护和兼容入口分流 |
 | `src/lyrics/` | LRC/YRC/JSON 解析、来源优先级、在线匹配和歌词显示 |
 | `src/lyrics/timeline.js` | 普通与逐字歌词对齐、片段组合及翻译/罗马音附着 |
+| `src/lyrics/sync.js`、`sync-notice.js` | 单曲偏移、检测偏好、校准记录与提示撤销 |
+| `src/lyrics/sync-audio.js`、`sync-range.js` | 选段、音频缓存复用、流式分段读取与随播采样 |
+| `src/lyrics/sync-worker.js`、`sync-confidence.js` | 音频特征提取、双段评分和建议分级 |
 | `src/netease/` | API、登录、内容浏览、路由、歌单分页、下载 |
 | `src/netease/song-details.js` | 歌曲详情前瞻、按 ID 共享请求、优先级提升与账号隔离 |
-| `src/netease/match-sources.js` | 备用音源名单及普通、无损、Hi-Res 的优先顺序 |
+| `src/netease/match-sources.js` | 普通、无损、Hi-Res 和歌词校准参考源的独立优先顺序 |
 | `src/netease/song-actions.js`、`song-action-errors.js`、`account-request.js` | 喜欢状态、收藏与核验、操作结果分类、账号写请求与业务响应校验 |
 | `src/netease/my-playlists.js` | 我的歌单与收藏选择器共用的账号分页数据、在途请求与订阅生命周期 |
 | `src/netease/cloud.js`、`cloud-preparation.js` | 云盘任务、直接导入、临时文件直传、入库核验及 Worker 生命周期 |
@@ -38,7 +41,8 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/ui/`、`src/styles/` | 页面元素、弹层、控件、封面、渲染调度与样式 |
 | `src/ui/track-header.js` | 桌面多行标题位移、顶部工具栏间距与尺寸观察 |
 | `src/ui/toolbar-visibility.js` | 顶部工具栏的闲置隐藏、交互唤醒与焦点保护 |
-| `src/ui/bottom-sheet.js` | 手机智能分析、循环设定共用的自由高度抽屉、边缘吸附、触摸与可视视口适配 |
+| `src/ui/bottom-sheet.js` | 手机智能分析、循环设定和歌词同步共用的自由高度抽屉、边缘吸附、触摸与可视视口适配 |
+| `src/ui/music-visuals.js` | 频谱分带、峰值回落和波浪响应 |
 | `src/ui/background-field.js` | 封面空间采样、加权模糊、色调映射与 WebGL 网格 |
 | `src/ui/background.js`、`background-thread.js`、`background-worker.js` | 背景绘制调度、主线程桥接、独立 Worker 与静态降级 |
 | `src/vendor/` | 前端库的固定源码与原许可证 |
@@ -96,11 +100,13 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 
 每日读取上游 `UnblockNeteaseMusic-utils` 的现用模块目录，并批量核验当天样本的公开 VIP 属性和时长。中、日、英各一首固定基准曲，另外从九首轮换曲中每天取三首，三天覆盖十二首。测试 API 优先取仓库变量 `SOURCE_CHECK_API_URL`，其次是 `API_BASE_URL`，都未设置时使用项目默认 API；不使用账号凭据。CDN 检查携带播放器的 Origin，站点来源取 `SOURCE_CHECK_ORIGIN`，默认 `https://music.moerika.com`。
 
-每日最多两个请求并发，每条执行链在请求前等待 700ms。每个来源最多六首、总计最多十二个来源，即最多 73 次 API 请求；每多一个来源每天最多增加 6 次匹配请求。七个来源时每天 43 次、每周 301 次，其中 match 为 294 次。文件头另向音频 CDN 读取，每段最多 4KiB，MP3 最多两段。格式、跨域和时长检查通过才计为成功。12 分钟停止分配新探测，整个每日任务上限 15 分钟；限流后停止新探测，未完成的整轮记录为无结论。
+每日最多两个请求并发，每条执行链在请求前等待 700ms。每个来源最多六首、总计最多十二个来源，即最多 73 次 API 请求；每多一个来源每天最多增加 6 次匹配请求。七个来源时每天 43 次、每周 301 次，其中 match 为 294 次。文件头另向音频 CDN 读取，每段最多 4KiB，MP3 文件头最多两段。对可读 Content-Range 的定码率 MP3 另在文件中部验证一次 4 KiB 取样，分段结果与耗时单独统计。格式、跨域和时长检查通过才计为成功。12 分钟停止分配新探测，整个每日任务上限 15 分钟；限流后停止新探测，未完成的整轮记录为无结论。
 
 每天只保存 `match-sources-daily` 附件，保留 30 天。周一从同仓库、同工作流、默认分支的历史运行读取记录，同一北京时间日期只取最后一次，排除不同 API、站点来源和检测版本的数据。重跑不会增加该日权重；失败日作为缺测。最近 7 天至少三个有效日、当天检测有效且至少两个入选来源当天可用时才提出排序建议。
 
 周排序的权重每 2 天减半：`weight = 2 ** (-ageDays / 2)`，按每天的比例加权。普通模式比较可用率、MP3 率，无损比较 FLAC 率、可用率，Hi-Res 比较高精度 FLAC 率、FLAC 率、可用率。差距不足 10 个百分点时继续比较下一指标；指标近似时保留原顺序，仅将耗时中位数达到 5 秒的来源排在同等结果的其他来源之后。最新一轮至少三首全失败的来源降低优先级；全局故障或限流不参与排序。新增来源至少三个有效日各通过两首、合计三首不同歌曲才纳入建议，上游已移除的现有来源继续实测。向前最多查 30 天，连续 7 个有效受测日全部失败才建议移除；缺测日跳过，任意一次成功重新计数。上游仍列出的来源即使连续失败也只降序。耗时取 GitHub runner 上成功样本的中位数，偶数个样本取中间两项的平均值。高音质播放先尝试对应名单中排前的两个来源，再使用有损兜底。
+
+校准参考源单独维护在 `alignment`。日报和周报记录 MP3 码率与模式、FLAC 采样率与位深、可取样次数和 P95 耗时。周报按可取样率、128 kbps 及以下占比、192 kbps 及以下占比依次比较，差距小于 10 个百分点时比较下一项，再参考延迟。至少三个有效取样日和三首不同歌曲才入选；旧记录缺少分段数据时保留上次顺序。没有合适来源则使用随播分析。
 
 周建议名单通过源码检查、自动测试和单文件构建后，更新 `automation/match-sources` 分支上的同一个 PR，只提交 `src/netease/match-sources.js`；没有变化时不新建 PR。周报保存为 `match-sources-weekly` 附件，保留 30 天，包含有效日期、加权指标和建议顺序。附件只保存检测数据与文字报告，不保存音频链接或凭据。每日探测仅持有内容读权限，周汇总增加 Actions 读权限，创建 PR 的独立任务才持有仓库内容和 PR 写权限。
 

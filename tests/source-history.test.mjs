@@ -221,3 +221,21 @@ test('weekly reports can be reconstructed from stored daily JSON without a secon
         assert.equal(rerun.metrics.find(item => item.source === 'a').attempts, 42);
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
+
+test('alignment ranking requires measured ranges; legacy snapshots preserve the previous choice', () => {
+    const initial = {...orders(['a','b']), alignment:['a',null]};
+    const report = records => planWeeklySourceUpdate(records,{now:NOW,orders:initial});
+    const old = week(age=>snapshot(age));
+    assert.deepEqual(report(old).orders.alignment,initial.alignment);
+    const cfg = bitrateKbps => ({mode:'CBR',rangeOk:true,rangeMs:100,bitrateKbps});
+    const records = week(age=>snapshot(age, {a:6,b:6},{a:cfg(320),b:cfg(128)}));
+    const r = report(records.map(validateSourceSnapshot));
+    assert.deepEqual(r.orders.alignment,['b','a',null]);
+    assert.deepEqual(r.orders.balanced,initial.balanced);
+    assert.match(formatWeeklySourceReport(r),/MP3 128 CBR/);
+    for (const day of records) for (const row of day.rows) {
+        if (row.source === 'b') row.rangeOk = false;
+        else row.mode = 'VBR';
+    }
+    assert.deepEqual(report(records).orders.alignment,[null]);
+});

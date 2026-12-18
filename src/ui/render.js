@@ -2,6 +2,7 @@ import { fmtTime } from '../shared/text.js';
 import { buildCoverTheme, DEFAULT_THEME_BASE, DEFAULT_THEME_COLORS } from './theme.js';
 import { coverThemeKey, createThemeCache } from './theme-cache.js';
 import { createThreadedBackground } from './background-thread.js';
+import { createMusicVisuals } from './music-visuals.js';
 import { sampleSpatialCover, sameSpatialCover } from './background-field.js';
 
 export function createRender({
@@ -31,6 +32,7 @@ export function createRender({
     }
 
     const canvasCtx = domService.el.canvas.getContext('2d');
+    const musicVisuals = createMusicVisuals();
 
     let _lastTimeStr = "";
 
@@ -58,7 +60,7 @@ export function createRender({
     function visualEffectIsActive() {
         const effect = domService.el.effectSel.value;
         return !document.hidden && !reducedMotionMedia.matches && effect !== 'none'
-            && (playbackService.playbackState.isPlaying || effect === 'snow');
+            && (playbackService.playbackState.isPlaying || effect === 'snow' || musicVisuals.active(effect));
     }
 
     function syncVisualCanvasSize() {
@@ -97,22 +99,16 @@ export function createRender({
             clearTimeout(renderTimerId); renderTimerId = 0;
         }
         if (renderFrameId || renderTimerId) return;
-        if (!force && !playbackService.playbackState.isPlaying && domService.el.effectSel.value === 'snow'
-            && !reducedMotionMedia.matches) {
-            renderTimerId = setTimeout(() => {
-                renderTimerId = 0;
-                if (!document.hidden) renderFrameId = requestAnimationFrame(renderFrame);
-            }, 50);
-            return;
-        }
-        if (lastBasicRenderAt === 0 || !playbackService.playbackState.isPlaying) {
+        if (lastBasicRenderAt === 0) {
             renderFrameId = requestAnimationFrame(renderFrame);
             return;
         }
         // Leave one high-refresh frame for rAF; an earlier lyric deadline wins.
         const now = performance.now();
-        const delay = Math.min(nextLyricDelay(), lastBasicRenderAt + BASIC_RENDER_INTERVAL_MS - now,
-            visualEffectIsActive() ? nextVisualAt - now - VISUAL_WAKE_LEAD_MS : Infinity);
+        const playbackDelay = playbackService.playbackState.isPlaying
+            ? Math.min(nextLyricDelay(), lastBasicRenderAt + BASIC_RENDER_INTERVAL_MS - now) : Infinity;
+        const delay = Math.min(playbackDelay, visualEffectIsActive() ? nextVisualAt - now - VISUAL_WAKE_LEAD_MS : Infinity);
+        if (delay === Infinity) return;
         if (delay <= 4) {
             renderFrameId = requestAnimationFrame(renderFrame);
             return;
@@ -146,7 +142,8 @@ export function createRender({
                 ? nextVisualAt : timestamp) + VISUAL_INTERVAL_MS;
         }
         if (!effectActive || domService.el.effectSel.value !== 'snow') lastSnowFrame = null;
-        if (playbackService.playbackState.isPlaying || effectActive) scheduleRender();
+        if (playbackService.playbackState.isPlaying || visualEffectIsActive()) scheduleRender();
+        else if (effectActive) syncVisualCanvasSize();
     }
 
     function showCurrentTime(now) {
@@ -225,14 +222,22 @@ export function createRender({
         canvasNeedsClear = false;
 
         // 复用 Uint8Array 减少垃圾回收压力
-        if (!freqData || freqData.length !== playbackService.analyser.frequencyBinCount) {
-            freqData = new Uint8Array(playbackService.analyser.frequencyBinCount);
+        let data = null;
+        const analyser = playbackService.analyser;
+        if (playbackService.playbackState.isPlaying) {
+            const fftSize = mode === 'bars' ? 2048 : mode === 'waves' ? 1024 : 512;
+            if (analyser.fftSize !== fftSize) {
+                analyser.fftSize = fftSize;
+                analyser.smoothingTimeConstant = mode === 'waves' ? .35 : .8;
+            }
+            if (!freqData || freqData.length !== analyser.frequencyBinCount) {
+                freqData = new Uint8Array(analyser.frequencyBinCount);
+            }
+            analyser.getByteFrequencyData(freqData);
+            data = freqData;
         }
-        playbackService.analyser.getByteFrequencyData(freqData);
-        let data = freqData;
 
-        if(mode==='bars') { const bw=(w/data.length)*2.5; let x=0; for(let i=0;i<data.length;i++){ const H=data[i]*1.5; canvasCtx.fillStyle=`rgba(255,255,255,0.3)`; canvasCtx.fillRect(x,h-H/2,bw,H/2); x+=bw+1; } }
-        else if(mode==='snow') {
+        if(mode==='snow') {
             const step = lastSnowFrame === null ? 1 : Math.min(4, (timestamp - lastSnowFrame) * 0.06);
             lastSnowFrame = timestamp;
             // 自适应雪花数量并保持左右均匀分布
@@ -261,12 +266,9 @@ export function createRender({
                 canvasCtx.arc(p.x, p.y, Math.max(1, p.r), 0, Math.PI * 2);
                 canvasCtx.fill();
             }
-        } else if(mode==='waves') {
-            canvasCtx.beginPath(); canvasCtx.moveTo(0,h/2);
-            // 将 performance.now() 提至循环外，防止高频调用引发额外开销
-            const time = performance.now() / 1000;
-            for(let i=0;i<data.length;i++){ canvasCtx.lineTo((i/data.length)*w, h/2+Math.sin(i*0.1+time)*data[i]+Math.cos(i*0.05)*50); }
-            canvasCtx.strokeStyle="rgba(255,255,255,0.4)"; canvasCtx.lineWidth=2; canvasCtx.stroke();
+        } else {
+            musicVisuals.draw(canvasCtx, mode, w, h, data, analyser.context.sampleRate / analyser.fftSize,
+                (lastTheme || noCoverTheme).colors, timestamp);
         }
     }
 
@@ -284,11 +286,13 @@ export function createRender({
             window.__auroraPerf = window.__auroraPerf || { rafCount: 0, canvasClearCount: 0 };
 
             domService.el.effectSel.addEventListener('change', () => {
+                musicVisuals.reset();
                 canvasNeedsClear = true;
                 scheduleRender(true);
             });
 
             reducedMotionMedia.addEventListener?.('change', () => {
+                musicVisuals.reset();
                 canvasNeedsClear = true;
                 scheduleRender(true);
             });
@@ -296,6 +300,7 @@ export function createRender({
             document.addEventListener('visibilitychange', () => {
                 syncBackground();
                 if (document.hidden) {
+                    musicVisuals.reset();
                     syncVisualCanvasSize();
                     lastSnowFrame = null;
                     if (renderFrameId) cancelAnimationFrame(renderFrameId);

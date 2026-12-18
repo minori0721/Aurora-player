@@ -145,8 +145,10 @@ test('full compiled application boots in a mock host without runtime globals or 
 });
 
 test('desktop and mobile Log keep their existing actions and native effects remain in the standalone template', () => {
-    assert.match(built.html, /id="toggle-debug"[^>]+aria-label="打开日志"/);
-    assert.ok(built.html.includes('<span>Log</span>'));
+    const toolbar = built.html.match(/<div class="tool-group">([\s\S]*?)<div class="tool-group">/)?.[1];
+    const desktopLog = toolbar?.match(/<button id="toggle-debug"[^>]+aria-label="打开日志"[^>]*>([\s\S]*?)<\/button>/)?.[1];
+    assert.ok(desktopLog?.includes('class="tool-icon"'));
+    assert.ok(desktopLog.includes('<span>Log</span>'));
     assert.ok(built.html.includes('> 日志已就绪。'));
     assert.equal(built.html.includes('Debugger Ready.'), false);
     assert.ok(built.html.includes('Lucide Logs icon'));
@@ -158,8 +160,9 @@ test('desktop and mobile Log keep their existing actions and native effects rema
     const mobileLog = built.html.match(/<button[^>]+data-action="debug"[^>]*>([\s\S]*?)<\/button>/)?.[1];
     assert.ok(mobileLog?.includes('class="tool-icon"'));
     assert.match(mobileLog, /<span class="advanced-menu-text">Log<\/span>$/);
-    assert.equal([...built.html.matchAll(/class="advanced-menu-icon"/g)].length, 6);
-    assert.equal([...built.html.matchAll(/class="advanced-menu-text"/g)].length, 6);
+    assert.equal([...built.html.matchAll(/class="advanced-menu-icon"/g)].length, 7);
+    assert.equal([...built.html.matchAll(/class="advanced-menu-text"/g)].length, 7);
+    assert.match(built.html, /data-action="sync"/);
     assert.equal(built.html.includes('🐞 Debug'), false);
 });
 

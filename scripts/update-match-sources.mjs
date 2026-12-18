@@ -6,7 +6,7 @@ import { checkMatchSources } from './check-match-sources.mjs';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { MATCH_SOURCE_ORDERS, MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
 import { parseFlacStreamInfoFromBuffer } from '../src/audio/quality.js';
-import { readMp3StreamInfo } from '../src/audio/mp3.js';
+import { findSampleFrame, readMp3StreamInfo } from '../src/audio/mp3.js';
 
 export const SOURCE_SAMPLES = [
     { id: 31967343, name: '恋は渾沌の隷也' },
@@ -100,7 +100,8 @@ async function audioHeader(fetchImpl, raw, start, onSize, origin) {
             await response.body?.cancel();
             throw fail('AUDIO_CORS');
         }
-        onSize(Number(range[3]));
+        const exposed = response.headers.get('access-control-expose-headers') || '';
+        onSize(Number(range[3]), exposed.split(',').some(h => ['*', 'content-range'].includes(h.trim().toLowerCase())));
         return (await limitedBody(response, 4096)).buffer;
     }
 }
@@ -113,8 +114,11 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
         if (json.code === 429) throw fail('API_RATE_LIMITED');
         if (json.code !== 200 || typeof json.data !== 'string' || !json.data) throw fail('NO_LINK');
         if (/\/(?:jd-)?musicrep-ts\//i.test(json.data)) throw fail('TRIAL_LINK');
-        let size = 0;
-        const read = start => audioHeader(fetchImpl, json.data, start, value => { size = value; }, origin);
+        let size = 0, visible = true;
+        const read = start => audioHeader(fetchImpl, json.data, start, (value, exposed) => {
+            size = value;
+            visible &&= exposed;
+        }, origin);
         const header = await read(0);
         const flac = parseFlacStreamInfoFromBuffer(header);
         let duration = 0;
@@ -125,7 +129,7 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
             const mp3 = await readMp3StreamInfo(read, { header, totalBytes: size });
             if (!mp3) throw fail('UNRECOGNIZED_AUDIO');
             duration = mp3.bitrateKbps ? size * 8 / mp3.bitrateKbps / 1000 : 0;
-            Object.assign(result, { format: 'mp3', sampleRate: mp3.sampleRate, bitrateKbps: mp3.bitrateKbps });
+            Object.assign(result, { format: 'mp3', sampleRate: mp3.sampleRate, bitrateKbps: mp3.bitrateKbps, mode: mp3.mode });
         }
         result.size = size;
         result.durationSeconds = Math.round(duration * 100) / 100;
@@ -133,14 +137,41 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
             throw fail('DURATION_MISMATCH');
         }
         result.ok = true;
+        // The optional second CDN read must not affect playback latency or availability.
+        result.elapsedMs = Math.round(performance.now() - started);
+        if (result.mode === 'CBR' && result.bitrateKbps <= 320) {
+            result.rangeOk = false;
+            if (visible && size >= 8192) {
+                const at = Math.floor(size / 2), checkStart = performance.now();
+                try {
+                    const bytes = await read(at);
+                    result.rangeOk = visible && size === result.size && bytes.byteLength === 4096
+                        && findSampleFrame(bytes, result) >= 0;
+                } catch (error) { result.rangeError = errorCode(error); }
+                result.rangeMs = Math.round(performance.now() - checkStart);
+            }
+        }
     } catch (error) {
         result.reason = errorCode(error);
     }
-    result.elapsedMs = Math.round(performance.now() - started);
+    result.elapsedMs ??= Math.round(performance.now() - started);
     return result;
 }
 
 export const highPrecision = row => row.format === 'flac' && (row.bits > 16 || row.sampleRate > 48000);
+
+export const canSample = row => row.ok && row.format === 'mp3' && row.mode === 'CBR'
+    && row.rangeOk === true && row.bitrateKbps > 0 && row.bitrateKbps <= 320;
+
+export function formatSampleMetrics(metrics) {
+    const lines = ['', '| 来源 | MP3 kbps / 模式、FLAC Hz / bit | 可取样 / 检测 | 播放 P95 (ms) | 分段 P95 (ms) |',
+        '| --- | --- | ---: | ---: | ---: |'];
+    for (const item of metrics) {
+        const formats = Object.entries(item.formats).map(([name, n]) => name + ' × ' + n).join('，');
+        lines.push(`| ${item.source} | ${formats || '-'} | ${item.sampleable}/${item.attempts} | ${item.p95Ms ?? '-'} | ${item.rangeP95Ms ?? '-'} |`);
+    }
+    return lines;
+}
 
 export function summarizeSources(available, rows) {
     return available.map(source => {
@@ -149,7 +180,16 @@ export function summarizeSources(available, rows) {
         const times = successes.map(row => row.elapsedMs).sort((a, b) => a - b);
         const middle = Math.floor(times.length / 2);
         const medianMs = !times.length ? null : times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2;
-        return { source, attempts: attempts.length, successes: successes.length,
+        const p95 = values => values.sort((a,b) => a-b)[Math.ceil(values.length * .95) - 1] ?? null;
+        const formats = {};
+        for (const row of successes) {
+            const label = row.format === 'mp3' ? `MP3 ${row.bitrateKbps ?? '?'} ${row.mode || '?'}`
+                : `FLAC ${row.sampleRate}/${row.bits}`;
+            formats[label] = (formats[label] || 0) + 1;
+        }
+        return { source, formats, p95Ms: p95(times), sampleable: successes.filter(canSample).length,
+            rangeP95Ms: p95(successes.filter(canSample).map(row => row.rangeMs).filter(Number.isFinite)),
+            attempts: attempts.length, successes: successes.length,
             mp3: successes.filter(row => row.format === 'mp3').length,
             flac: successes.filter(row => row.format === 'flac').length,
             hires: successes.filter(highPrecision).length,
@@ -180,13 +220,14 @@ export function planSourceUpdate(available, rows, orders = MATCH_SOURCE_ORDERS) 
             return stable.indexOf(a.source) - stable.indexOf(b.source);
         }).map(item => item.source).concat(null);
     }
+    if (orders.alignment) next.alignment = orders.alignment;
     return { status: 'ready', changed: JSON.stringify(next) !== JSON.stringify(orders), orders: next, metrics };
 }
 
 export function renderSourceCatalog(orders) {
-    const lines = PROFILES.map(profile => {
+    const lines = (orders.alignment ? [...PROFILES, 'alignment'] : PROFILES).map(profile => {
         const names = orders[profile];
-        if (!Array.isArray(names) || names.at(-1) !== null || names.length < 2
+        if (!Array.isArray(names) || names.at(-1) !== null || names.length < (profile === 'alignment' ? 1 : 2)
             || names.slice(0, -1).some(name => typeof name !== 'string' || !/^[a-z0-9_-]+$/.test(name))
             || new Set(names).size !== names.length) throw fail('INVALID_SOURCE_ORDER');
         return `    ${profile}: [${names.map(name => name === null ? 'null' : `'${name}'`).join(', ')}]`;
@@ -239,6 +280,7 @@ export function formatSourceReport(result, { daily = false } = {}) {
     if (result.origin) lines.push(`跨域来源：${result.origin}`, '');
     lines.push('| 来源 | 可读且长度匹配 | MP3 | FLAC | 高精度 FLAC | 耗时中位数 |', '| --- | ---: | ---: | ---: | ---: | ---: |');
     for (const item of result.metrics || []) lines.push(`| ${item.source} | ${item.successes}/${item.attempts} | ${item.mp3} | ${item.flac} | ${item.hires} | ${item.medianMs === null ? '-' : `${item.medianMs}ms`} |`);
+    lines.push(...formatSampleMetrics(result.metrics || []));
     if (result.directory?.missing.length) lines.push('', `上游目录缺少，继续检测：${result.directory.missing.join('、')}`);
     if (result.samples) lines.push('', `样本：${result.samples.map(sample => `${sample.name}（${sample.id}）`).join('、')}`);
     if (!daily && result.status === 'ready') {

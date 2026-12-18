@@ -120,7 +120,11 @@ function renderer(t, cues = [.05, .4]) {
             current = next;
         }
     };
-    const analyser = { frequencyBinCount: 8, getByteFrequencyData() {} };
+    const analyser = { get frequencyBinCount() { return this.fftSize / 2; }, fftSize: 512, context: { sampleRate: 48000 },
+        reads: 0, getByteFrequencyData(data) {
+            assert.equal(data.length, this.frequencyBinCount);
+            this.reads++; data.fill(160);
+        } };
     const render = createRender({ dom: { el }, playback: { playbackState, getCurrentTime, analyser }, lyrics: lyricService,
         queue: { playlist: [] }, prefetch: { onPlaybackProgress() {} } });
     render.initialize();
@@ -132,7 +136,7 @@ function renderer(t, cues = [.05, .4]) {
     const status = (playing, time = getCurrentTime()) => {
         paused = time; offset = clock - time * 1000; playbackState.isPlaying = playing; render.scheduleRender(true);
     };
-    return { frame, render, highlights, basic, timers, frames, el, host, playbackState,
+    return { frame, render, highlights, basic, timers, frames, el, host, playbackState, analyser,
         status, setCues(next) { cues = next; current = -1; }, freeze() { paused = getCurrentTime(); frozen = true; } };
 }
 
@@ -145,6 +149,69 @@ for (const [mode, hz] of [['snow', 180], ['bars', 120], ['waves', 144], ['snow',
         for (let i = 0; i < hz; i++) f.frame(100 + i * 1000 / hz);
         assert.equal(f.host.__auroraPerf.canvasClearCount - start, 60);
         assert.ok(f.highlights[0].at >= 125 && f.highlights[0].at <= 125 + 1000 / hz);
+    });
+}
+
+test('switching effects restores FFT size and smoothing, including after a paused change', t => {
+    const f = renderer(t);
+    let now = 100;
+    for (const mode of ['bars', 'snow', 'bars', 'waves', 'bars', 'waves', 'snow']) {
+        f.el.effectSel.value = mode;
+        f.el.effectSel.dispatchEvent({ type: 'change' });
+        f.frame(now += 20);
+        assert.equal(f.analyser.fftSize, { bars: 2048, waves: 1024, snow: 512 }[mode]);
+        assert.equal(f.analyser.smoothingTimeConstant, mode === 'waves' ? .35 : .8);
+    }
+    assert.equal(f.analyser.reads, 7);
+    f.el.effectSel.value = 'bars';
+    f.status(true); f.frame(now += 20);
+    f.status(false); f.frame(now += 20);
+    f.el.effectSel.value = 'snow';
+    f.el.effectSel.dispatchEvent({ type: 'change' });
+    f.frame(now += 20);
+    assert.equal(f.analyser.reads, 8);
+    f.status(true); f.frame(now += 20);
+    assert.equal(f.analyser.fftSize, 512);
+    assert.equal(f.analyser.reads, 9);
+});
+
+for (const hz of [60, 120, 144, 180]) {
+    test(`paused snow keeps 60 draws per second without sampling audio at ${hz}Hz`, t => {
+        const f = renderer(t);
+        f.el.effectSel.value = 'snow';
+        f.status(true);
+        f.frame(100);
+        f.status(false);
+        const start = f.host.__auroraPerf.canvasClearCount;
+        for (let i = 1; i <= hz; i++) f.frame(100 + i * 1000 / hz);
+        assert.equal(f.host.__auroraPerf.canvasClearCount - start, 60);
+        assert.equal(f.analyser.reads, 1);
+        assert.equal(f.highlights.length, 0);
+        f.status(true);
+        f.frame(1120);
+        assert.equal(f.analyser.reads, 2);
+    });
+}
+
+for (const effect of ['bars', 'waves']) {
+    test(`${effect} finishes its pause animation without sampling, then releases the canvas`, t => {
+        const f = renderer(t);
+        f.el.effectSel.value = effect;
+        f.status(true);
+        for (let i = 0; i < 36; i++) f.frame(100 + i * 1000 / 60);
+        f.status(false);
+        const before = f.analyser.reads;
+        for (let i = 0; i < 30; i++) f.frame(700 + i * 1000 / 60);
+        assert.equal(f.el.canvas.hidden, false);
+        assert.equal(f.analyser.reads, before);
+        f.status(true);
+        f.frame(1200);
+        assert.equal(f.analyser.reads, before + 1);
+        f.status(false);
+        for (let i = 0; i < 65; i++) f.frame(1220 + i * 1000 / 60);
+        assert.equal(f.el.canvas.hidden, true);
+        assert.equal(f.el.canvas.width, 1);
+        assert.equal(f.frames.size + f.timers.size, 0);
     });
 }
 

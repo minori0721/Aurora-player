@@ -108,8 +108,10 @@ export function createOnlinePlayback({
         const signal = controller.signal;
         const prefetchedLyric = lyricsService.takePrefetchedLyric(songId, { signal });
         if (!cover) supplementPlayingSongDetail(songId, myPlayToken, detail => { song = detail; });
-        const startLyrics = () => {
+        const startLyrics = (info, matchSource) => {
             void lyricsService.fetchLyricById(songId, { signal, prefetched: prefetchedLyric,
+                matchSource,
+                recording: info?.md5 || [info?.type, info?.size, info?.br],
                 isCurrent: () => playbackService.isPlaybackActionCurrent(myPlayToken) })
                 .catch(error => debugService.log(`歌词任务异常：${error?.message || error}`, 'error'));
         };
@@ -182,7 +184,7 @@ export function createOnlinePlayback({
             playlistViewService.ensurePlaylistRenderedAndActive();
             playbackService.finishPlaybackLoad(load);
             metadataService.updateMediaSession();
-            startLyrics();
+            startLyrics(input.audioInfo, input.matchSource);
             prefetchService.prewarmNextNeteaseSongUrl();
             prefetchService.prefetchUpcomingNeteaseDetails();
         }
@@ -224,6 +226,13 @@ export function createOnlinePlayback({
             };
             await playbackService.prepareStream(load, {
                 url: objectUrl || resolved.candidates[0], media, loadComplete, releaseEncoded,
+                async lyricSampleSource(sampleSignal) {
+                    guard();
+                    if (blob) return { blob };
+                    const sample = await resolverService.lyricSampleSource(songId, resolved, sampleSignal);
+                    guard();
+                    return sample;
+                },
                 peekEncoded() {
                     return blob && sourceGeneration === authService.authGeneration && !resolved.usedMatch
                         ? { blob, songId, md5: resolved.audioInfo?.md5, size: blob.size } : null;
@@ -240,7 +249,7 @@ export function createOnlinePlayback({
             }
             playbackService.finishPlaybackLoad(load);
             metadataService.updateMediaSession();
-            startLyrics();
+            startLyrics(resolved.audioInfo, resolved.matchSource);
             prefetchService.prewarmNextNeteaseSongUrl();
             prefetchService.prefetchUpcomingNeteaseDetails();
             supplementStreamQuality().catch(() => {});

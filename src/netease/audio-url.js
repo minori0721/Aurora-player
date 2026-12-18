@@ -278,7 +278,34 @@ export function createResolver({
         }
     }
 
+    // One optional lookup. Never run the playback resolver's full fallback chain.
+    async function lyricSampleSource(songId, resolved, signal) {
+        const info = resolved.audioInfo, url = resolved.candidates[0];
+        const mp3 = inferAudioTypeFromUrl(url, info?.type) === 'mp3';
+        const options = { signal, priority: 'idle', useQueue: true };
+        if (resolved.usedMatch) {
+            if (mp3) return { url };
+            const source = MATCH_SOURCE_ORDERS.alignment.find(name => name && name !== resolved.matchSource);
+            if (!source) return null;
+            const match = await fetchNeteaseMatchAudio(songId, options, 30000, [source], 'standard');
+            return match.audioUrl ? { url: match.audioUrl, verify: true } : null;
+        }
+        if (mp3 && info?.br > 0 && info.br < 129000) return { url };
+        try {
+            const json = await cacheService.cachedFetchJson(getOfficialAudioApiUrl(songId, 'standard'),
+                { ...options, accountCookie: cleanCookie(authService.neteaseCookie) }, 30000);
+            const sample = json?.data?.[0];
+            if (json?.code === 200 && Number(sample?.id) === Number(songId) && sample.url
+                && !isNeteaseTrialOnly(sample) && !isLikelyTrialAudioUrl(sample.url)
+                && inferAudioTypeFromUrl(sample.url, sample.type) === 'mp3') return { url: toHttps(sample.url) };
+        } catch (error) {
+            if (signal.aborted || !mp3) throw error;
+        }
+        return mp3 ? { url } : null;
+    }
+
     return {
+        lyricSampleSource,
         isNeteaseTrialOnly,
         getNeteaseMatchStrategy,
         clearNeteaseResolvedAudioCache,

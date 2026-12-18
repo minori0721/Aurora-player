@@ -7,6 +7,7 @@ import { createLyricViewport } from './viewport.js';
 import { LYRIC_SCROLL_LEAD_MS } from './motion.js';
 import { createLyricRequests, isLyricResponse } from './requests.js';
 import { createWordLyricMotion } from './word-motion.js';
+import { createLyricSync } from './sync.js';
 
 function isInstrumentalLyrics(original, translated, roman) {
     const text = original.map(line => line.txt.trim()).filter(Boolean);
@@ -15,6 +16,7 @@ function isInstrumentalLyrics(original, translated, roman) {
 }
 
 export function createLyrics({
+    syncSource,
     api: apiService,
     cache: cacheService,
     debug: debugService,
@@ -37,6 +39,10 @@ export function createLyrics({
     let lyricViewport = null;
     let wordMotion = null;
     let lyricUpdateFailed = false;
+    const sync = createLyricSync(playbackService, syncSource, () => refreshLyricHighlightAndCenter(true));
+    const lyricTime = () => playbackService.getCurrentTime() - sync.offset;
+    const audioTime = time => Math.max(0, time + sync.offset);
+    let recording, recordingSource;
 
     function resetTrackLyrics() {
         lyricRequests.cancelTaken();
@@ -44,6 +50,8 @@ export function createLyrics({
     }
 
     function clearTrackLyrics() {
+        sync.load();
+        recording = recordingSource = null;
         lyricUpdateFailed = false;
         wordMotion?.reset();
         lyricViewport?.reset();
@@ -518,6 +526,8 @@ export function createLyrics({
                 if (tracks.original || wordLyrics) {
                     debugService.log('歌词已加载', 'success');
                     if (wordLyrics) debugService.log(`YRC 逐字歌词已加载：${wordLyrics.length} 行`, 'success');
+                    recordingSource = options.matchSource;
+                    recording = [songId, options.recording, Math.round(playbackService.playbackState?.duration * 10)];
                     parseAndRenderLyrics(tracks.original, '网易云', tracks.translated, tracks.roman, wordLyrics);
                     return true;
                 } else if (data?.nolyric || data?.uncollected) {
@@ -563,6 +573,8 @@ export function createLyrics({
         romanLyricsArr = payload.romanArr;
         lyricMetadataArr = payload.metadata;
         instrumentalLyrics = isInstrumentalLyrics(originalLyricsArr, translatedLyricsArr, romanLyricsArr);
+        const file = localLyricSession?.track?.file;
+        sync.load(instrumentalLyrics ? null : lyricRows, recording || [file?.name, file?.size, file?.lastModified], recordingSource);
 
         updateLyricToggleUI();
 
@@ -621,7 +633,8 @@ export function createLyrics({
     function updateLyricHighlightAndCenter(force) {
         lyricViewport?.syncPlayback();
         if(!isSyncedLyrics || !lyrics || !lyrics.length) return;
-        const now = playbackService.getCurrentTime();
+        if (sync.checkGap()) force = true;
+        const now = lyricTime();
         const continuous = !force && now >= lyricCursorTime && now - lyricCursorTime <= .25;
         if (force || !playbackService.playbackState?.isPlaying) scrollAheadIndex = -1;
         const idx = findActiveLyricIndex(now, force);
@@ -681,12 +694,16 @@ export function createLyrics({
         cancelLyricPrefetch: lyricRequests.cancelPrefetch,
         parseAndRenderLyrics,
         getNextLyricTime,
-        getNextLyricUpdateTime,
+        getNextLyricUpdateTime() {
+            const next = getNextLyricUpdateTime();
+            return next === null ? null : audioTime(next);
+        },
         refreshLyricHighlightAndCenter,
-        syncWordLyricPlayback() { wordMotion?.sync(true); },
+        syncWordLyricPlayback(seek = false) { wordMotion?.sync(true); sync.update(seek); },
         initialize() {
             if (initialized) return;
             initialized = true;
+            sync.bind();
             lyricViewport = createLyricViewport(document.getElementById('lyrics-box'), {
                 content: domService.el.lyricBox,
                 returnButton: document.getElementById('lyric-return-current'),
@@ -695,6 +712,7 @@ export function createLyrics({
                 layoutTarget: document.getElementById('playback-panel'),
                 controlsTarget: document.querySelector('.controls-row'),
                 isPlaying: () => playbackService.playbackState.isPlaying,
+                audioTime,
                 seek: time => {
                     if (!(playbackService.hasAudio ?? playbackService.audioBuffer) || time > playbackService.playbackState.duration) return false;
                     try {
@@ -709,7 +727,7 @@ export function createLyrics({
                 }
             });
             wordMotion = createWordLyricMotion(document.getElementById('lyrics-box'), {
-                getTime: () => playbackService.getCurrentTime(),
+                getTime: lyricTime,
                 isPlaying: () => !!playbackService.playbackState?.isPlaying,
                 isClockRunning: () => playbackService.audioContextRunning !== false,
                 getTransportVersion: () => playbackService.transportVersion || 0

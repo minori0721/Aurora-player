@@ -1,5 +1,5 @@
 import { MATCH_SOURCE_ORDERS, MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
-import { SOURCE_AUDIT_VERSION, sourceDay, highPrecision, summarizeSources } from './update-match-sources.mjs';
+import { SOURCE_AUDIT_VERSION, sourceDay, highPrecision, summarizeSources, canSample, formatSampleMetrics } from './update-match-sources.mjs';
 
 const DAY = 86400000;
 const PROFILES = ['balanced', 'lossless', 'hires'];
@@ -37,7 +37,14 @@ export function validateSourceSnapshot(raw) {
         if (row.ok && (!['mp3', 'flac'].includes(row.format) || !Number.isFinite(row.sampleRate)
             || row.sampleRate < 8000 || row.sampleRate > 768000
             || (row.format === 'flac' && (!Number.isInteger(row.bits) || row.bits < 1 || row.bits > 64)))) return null;
-        rows.push({ source: row.source, id: row.id, ok: row.ok, elapsedMs: row.elapsedMs,
+        const audio = {};
+        if (row.ok && row.format === 'mp3') {
+            if (['CBR', 'VBR'].includes(row.mode)) audio.mode = row.mode;
+            if (Number.isInteger(row.bitrateKbps) && row.bitrateKbps > 0 && row.bitrateKbps <= 640) audio.bitrateKbps = row.bitrateKbps;
+            if (typeof row.rangeOk === 'boolean') audio.rangeOk = row.rangeOk;
+            if (Number.isInteger(row.rangeMs) && row.rangeMs >= 0 && row.rangeMs < 60000) audio.rangeMs = row.rangeMs;
+        }
+        rows.push({ ...audio, source: row.source, id: row.id, ok: row.ok, elapsedMs: row.elapsedMs,
             ...(row.ok ? { format: row.format, sampleRate: row.sampleRate, bits: row.bits } :
                 { reason: /^[A-Z][A-Z0-9_]{0,63}$/.test(row.reason) ? row.reason : 'PROBE_FAILED' }) });
     }
@@ -101,6 +108,11 @@ export function planWeeklySourceUpdate(records, { now = new Date(), orders = MAT
         return { ...summary, days: daily.length, missing, retire, failedDays,
             distinctSongs: new Set(successful.map(row => row.id)).size,
             stableDays: daily.filter(day => day.successful.length >= 2).length,
+            sampleDays: daily.filter(day => day.successful.some(canSample)).length,
+            sampleSongs: new Set(successful.filter(canSample).map(row => row.id)).size,
+            sampleRate: rate(canSample),
+            compactRate: rate(row => canSample(row) && row.bitrateKbps <= 128),
+            mediumRate: rate(row => canSample(row) && row.bitrateKbps <= 192),
             availableRate: rate(row => row.ok), mp3Rate: rate(row => row.ok && row.format === 'mp3'),
             flacRate: rate(row => row.ok && row.format === 'flac'),
             hiresRate: rate(row => row.ok && highPrecision(row)),
@@ -131,6 +143,21 @@ export function planWeeklySourceUpdate(records, { now = new Date(), orders = MAT
         }
         next[profile] = ranked.map(item => item.source).concat(null);
     }
+    // Older artifacts have no range observations. Keep the last choice during migration.
+    if (orders.alignment) {
+        const previous = orders.alignment.filter(source => accepted.some(item => item.source === source));
+        const measured = valid.filter(day => day.rows.some(row => row.rangeOk !== undefined)).length;
+        const candidates = accepted.filter(item => item.sampleDays >= 3 && item.sampleSongs >= 3 && !item.recentOutage);
+        candidates.sort((a,b) => {
+            for (const key of ['sampleRate','compactRate','mediumRate']) {
+                if (Math.abs(a[key]-b[key]) >= .1 - 1e-9) return b[key]-a[key];
+            }
+            const latency = item => item.p95Ms + (item.rangeP95Ms || 0);
+            if (Math.abs(latency(a)-latency(b)) >= 1000) return latency(a)-latency(b);
+            return Number(previous.includes(b.source))-Number(previous.includes(a.source));
+        });
+        next.alignment = (measured < 3 ? previous : candidates.map(item => item.source)).concat(null);
+    }
     return { ...base, status: 'ready', changed: JSON.stringify(next) !== JSON.stringify(orders), orders: next, metrics };
 }
 
@@ -143,6 +170,7 @@ export function formatWeeklySourceReport(result) {
     lines.push('', '| 来源 | 有效天数 | 成功/检测 | 加权可用率 | 加权 FLAC 率 | 加权高精度率 | 耗时中位数 | 最新全失败 |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const item of result.metrics) lines.push(`| ${item.source} | ${item.days} | ${item.successes}/${item.attempts} | ${percent(item.availableRate)} | ${percent(item.flacRate)} | ${percent(item.hiresRate)} | ${item.medianMs === null ? '-' : `${item.medianMs}ms`} | ${item.recentOutage ? '是' : '否'} |`);
+    lines.push(...formatSampleMetrics(result.metrics));
     for (const item of result.metrics) {
         const action = result.status !== 'ready' ? '证据不足，维持原名单'
             : item.retire ? '上游缺失且连续七个有效日失败，建议移除'
@@ -153,6 +181,7 @@ export function formatWeeklySourceReport(result) {
     }
     if (result.status === 'ready') {
         lines.push('', '### 建议顺序', '');
+        if (result.orders.alignment) lines.push('歌词取样：' + (result.orders.alignment.filter(Boolean).join(' → ') || '随播分析'));
         for (const profile of PROFILES) lines.push(`- ${profile}: ${result.orders[profile].map(name => name || 'auto').join(' → ')}`);
         lines.push('', result.changed ? '建议名单有变化。' : '建议名单与当前一致。');
     }

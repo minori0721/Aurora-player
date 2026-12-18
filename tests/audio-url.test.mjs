@@ -17,9 +17,9 @@ test('source profiles separate playback, lossless and Hi-Res with bounded prefer
     assert.equal(f.resolver.getNeteaseMatchStrategy('hires'), 'hires');
     assert.equal(f.resolver.getNeteaseMatchStrategy('lossless'), 'lossless');
     assert.equal(f.resolver.getNeteaseMatchStrategy('higher'), 'balanced');
-    for (const sources of Object.values(MATCH_SOURCE_ORDERS)) {
+    for (const [profile, sources] of Object.entries(MATCH_SOURCE_ORDERS)) {
         assert.equal(sources.at(-1), null);
-        assert.ok(sources.length >= 3);
+        assert.ok(sources.length >= (profile === 'alignment' ? 1 : 3));
         assert.equal(new Set(sources).size, sources.length);
         assert.ok(sources.slice(0, -1).every(source => /^[a-z0-9_-]+$/.test(source)));
     }
@@ -314,4 +314,37 @@ test('full resolution retains matching failure details instead of silently retur
     assert.equal(result.candidates.length, 0); assert.equal(result.error.code, 'AUDIO_URL_UNAVAILABLE');
     assert.deepEqual(result.error.failures.map(item => item.status), [500, 500]);
     assert.match(result.error.message, /bikonoo: HTTP 500/);
+});
+
+test('lyric lookup prefers one standard URL and falls back to the playing MP3 on trials', async t => {
+    const f = fixture(t), signal = new AbortController().signal;
+    const url = 'https://cdn.test/full.mp3';
+    const song = { candidates:[url], audioInfo:{br:128004,type:'mp3'} };
+    assert.deepEqual(await f.resolver.lyricSampleSource(1,song,signal), {url});
+    assert.equal(f.calls.length,0);
+    song.audioInfo.br = 320000;
+    f.state.handler = () => response({code:200,data:[{id:1,url:'https://cdn.test/trial.mp3',freeTrialInfo:{}}]});
+    assert.deepEqual(await f.resolver.lyricSampleSource(1,song,signal), {url});
+    assert.equal(f.calls.length,1);
+    assert.equal(f.calls[0].url.searchParams.get('level'),'standard');
+    assert.equal(f.calls[0].url.searchParams.has('cookie'),false);
+    assert.equal(f.matchCalls.length,0);
+    f.state.handler = () => response({code:200,data:[{id:2,url:'https://cdn.test/sample.mp3'}]});
+    assert.deepEqual(await f.resolver.lyricSampleSource(2,song,signal), {url:'https://cdn.test/sample.mp3'});
+});
+
+test('matched MP3 reuses playback, matched lossless uses at most one separately verified reference', async t => {
+    const f = fixture(t), signal = new AbortController().signal;
+    const song = { usedMatch:true, matchSource:'other', candidates:['https://cdn.test/a.mp3'] };
+    assert.deepEqual(await f.resolver.lyricSampleSource(1,song,signal), {url:song.candidates[0]});
+    assert.equal(f.calls.length,0);
+    song.candidates = ['https://cdn.test/full.flac'];
+    f.state.handler = () => response({code:200,data:'https://cdn.test/sample.mp3'});
+    const ref = await f.resolver.lyricSampleSource(1,song,signal);
+    const first = MATCH_SOURCE_ORDERS.alignment[0];
+    assert.equal(f.calls.length,first ? 1 : 0);
+    if (!first) return assert.equal(ref,null);
+    assert.equal(f.matchCalls[0].url.searchParams.get('source'),first);
+    assert.equal(f.matchCalls[0].url.searchParams.has('cookie'),false);
+    assert.equal(ref.verify,true);
 });

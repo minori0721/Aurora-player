@@ -220,13 +220,6 @@
             <button id="toggle-netease-panel" class="glass-btn" title="搜索网易云音乐" aria-label="打开云音乐面板" aria-expanded="false"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span class="btn-text">云音乐</span></button>
             <!-- 移动端下载按钮，放在云音乐右侧 -->
             <button id="download-btn-mobile" class="glass-btn mobile-only" title="下载" aria-label="下载"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg></button>
-            <label class="glass-btn desktop-only toolbar-setting" title="本地歌曲自动匹配云词">
-                <span>云词</span>
-                <span class="settings-switch">
-                    <input id="cloud-lyrics-switch-desktop" type="checkbox" role="switch" aria-label="本地歌曲自动匹配云词">
-                    <span class="settings-switch-track" aria-hidden="true"></span>
-                </span>
-            </label>
             <div class="effect-select-control desktop-only">
                 <select id="effect-select" class="glass-btn desktop-only" aria-label="视觉特效">
                     <option value="none">无特效</option>
@@ -248,6 +241,7 @@
                     </div>
                 </details>
             </div>
+            <button id="toggle-sync" class="glass-btn desktop-only" aria-controls="sync-panel" aria-expanded="false"><svg class="toolbar-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831 2.34 2.34 0 0 1 2.33-4.033 2.34 2.34 0 0 0 3.32-1.915Z"/><circle cx="12" cy="12" r="3"/></svg>设置</button>
             <!-- Lucide Logs icon, toolbar, playlist and cloud-music navigation, search and playback controls (https://lucide.dev), ISC License.
             Copyright (c) 2026 Lucide Icons and Contributors
             Permission to use, copy, modify, and/or distribute this software for any
@@ -271,11 +265,12 @@
             <button id="toggle-list" class="glass-btn" title="播放列表" aria-label="打开播放列表" aria-expanded="false"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13"/></svg><span class="btn-text">列表</span></button>
             <!-- 移动端高级菜单 -->
             <div class="advanced-menu-container mobile-only">
-                <button id="toggle-advanced" class="glass-btn" title="高级菜单" aria-label="高级菜单"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg><span>高级</span></button>
+                <button id="toggle-advanced" class="glass-btn" title="设置" aria-label="设置" aria-expanded="false"><svg class="toolbar-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831 2.34 2.34 0 0 1 2.33-4.033 2.34 2.34 0 0 0 3.32-1.915Z"/><circle cx="12" cy="12" r="3"/></svg><span class="btn-text">设置</span></button>
                 <div class="advanced-menu" id="advanced-menu" hidden inert aria-hidden="true">
                     <button class="advanced-menu-item" data-action="debug" aria-label="打开日志"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5h1M3 12h1M3 19h1M8 5h1M8 12h1M8 19h1M13 5h8M13 12h8M13 19h8"/></svg></span><span class="advanced-menu-text">Log</span></button>
                     <button class="advanced-menu-item" data-action="analyze"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" viewBox="0 0 24 24" focusable="false"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg></span><span class="advanced-menu-text">智能分析</span></button>
                     <button class="advanced-menu-item" data-action="loop"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" viewBox="0 0 24 24" focusable="false"><path d="m2 9 3-3 3 3M13 18H7a2 2 0 0 1-2-2V6m17 9-3 3-3-3M11 6h6a2 2 0 0 1 2 2v10"/></svg></span><span class="advanced-menu-text">循环设定</span></button>
+                    <button class="advanced-menu-item" data-action="sync"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831 2.34 2.34 0 0 1 2.33-4.033 2.34 2.34 0 0 0 3.32-1.915Z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="advanced-menu-text">歌词同步</span></button>
                     <label class="advanced-setting">
                         <span class="advanced-setting-name"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" viewBox="0 0 24 24" focusable="false"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg></span><span class="advanced-menu-text">云词搜索</span></span>
                         <span class="settings-switch">
@@ -301,6 +296,42 @@
                     </div>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <div class="panel-float" id="sync-panel" hidden inert aria-hidden="true">
+        <div class="bottom-sheet-header" id="sync-sheet-header">
+            <button class="bottom-sheet-handle" id="sync-sheet-handle" type="button" aria-label="展开或收拢歌词同步" aria-expanded="true" aria-controls="sync-sheet-body"><span aria-hidden="true"></span></button>
+            <h4 class="panel-title">歌词同步<button class="panel-close" type="button" aria-label="关闭设置">&times;</button></h4>
+        </div>
+        <div class="bottom-sheet-body" id="sync-sheet-body">
+            <fieldset id="sync-track" disabled>
+                <legend>当前歌曲</legend>
+                <div class="panel-row">
+                    <button class="glass-btn" id="sync-earlier" title="提前 50 毫秒">− 提前</button>
+                    <label><input id="sync-offset" type="number" min="-30" max="30" step="0.01" aria-label="当前歌曲偏移秒数"> s</label>
+                    <button class="glass-btn" id="sync-later" title="延后 50 毫秒">延后 ＋</button>
+                </div>
+                <input id="sync-range" aria-label="歌词偏移毫秒数" type="range" min="-3000" max="3000" step="10">
+                <div class="panel-row">
+                    <output id="sync-message" aria-live="polite"></output>
+                    <button class="glass-btn" id="sync-action" hidden>应用</button>
+                    <button class="glass-btn" id="sync-reset">重置</button>
+                </div>
+            </fieldset>
+            <div class="panel-row sync-option">
+                <label for="sync-detect">逐字歌词偏移检测</label>
+                <button class="sync-info" id="sync-detect-info" type="button" aria-label="逐字歌词偏移检测说明" aria-expanded="false" aria-controls="sync-detect-help"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></button>
+                <label class="settings-switch"><input id="sync-detect" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></label>
+            </div>
+            <p class="sync-help" id="sync-detect-help" hidden>只检测带逐字时间的歌词。发现偏移时会提醒你，流式播放每首最多额外读取 2.6 MB 音频。</p>
+            <div class="panel-row sync-option sync-dependent">
+                <label for="sync-auto">逐字歌词自动纠偏</label>
+                <button class="sync-info" id="sync-auto-info" type="button" aria-label="逐字歌词自动纠偏说明" aria-expanded="false" aria-controls="sync-auto-help"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></button>
+                <label class="settings-switch"><input id="sync-auto" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></label>
+            </div>
+            <p class="sync-help" id="sync-auto-help" hidden>逐字歌词的偏移经两段声音确认后，在前奏或间奏自动调整。其他建议由你决定，调整后可以撤销。手动设置优先。</p>
+            <label class="panel-row desktop-only">本地歌曲自动匹配云词<span class="settings-switch"><input id="cloud-lyrics-switch-desktop" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></span></label>
         </div>
     </div>
 
@@ -410,6 +441,11 @@
                     <div class="loading-tip" id="loading-tip">Decoding Audio...</div>
                 </div>
                 <div class="progress-section">
+                    <div class="sync-notice" id="sync-notice" hidden>
+                        <span id="sync-notice-text" role="status"></span>
+                        <button type="button" id="sync-notice-action"></button>
+                        <button type="button" id="sync-dismiss" aria-label="关闭歌词提示"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
+                    </div>
                     <div class="time-display">
                         <span id="curr-time">00:00</span>
                         <output id="playback-engine" class="playback-engine" aria-live="polite"></output>

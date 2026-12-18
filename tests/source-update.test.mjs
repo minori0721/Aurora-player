@@ -234,3 +234,31 @@ test('private redirect targets and trial links cannot qualify a provider', async
         assert.equal(result.reason, ({ redirect: 'UNSUPPORTED_URL', trial: 'TRIAL_LINK', duration: 'DURATION_MISMATCH' })[mode]);
     }
 });
+
+test('nonzero Range probe keeps separate timing and failures do not penalize playback', async () => {
+    for (const ok of [true,false]) {
+        const calls = [];
+        const fetchImpl = async (url, options) => {
+            if (new URL(url).hostname === 'api.test') return json({code:200,data:'https://cdn.test/track.mp3'});
+            calls.push(options.headers.Range);
+            if (calls.length === 1) {
+                const res = partial(mp3Fixture({bitrate:128}),1600000);
+                res.headers.set('access-control-expose-headers','Content-Range');
+                return res;
+            }
+            if (!ok) return new Response('ignored');
+            const body = new Uint8Array(4096);
+            body.set(new Uint8Array(mp3Fixture({bitrate:128})), 123);
+            return new Response(body,{status:206,headers:{
+                'content-range':'bytes 800000-804095/1600000','access-control-allow-origin':'*',
+                'access-control-expose-headers':'Content-Range'
+            }});
+        };
+        const row = await probeSource({source:'a',sample:{id:1,durationMs:100000},apiBase:'https://api.test',fetchImpl});
+        assert.deepEqual(calls,['bytes=0-4095','bytes=800000-804095']);
+        assert.equal(row.ok,true);
+        assert.equal(row.rangeOk,ok);
+        assert.equal(row.mode,'CBR');
+        assert.ok(row.rangeMs >= 0);
+    }
+});
