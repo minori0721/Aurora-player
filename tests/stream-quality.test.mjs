@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createTransfer } from '../src/audio/transfer.js';
 import { createMetadata } from '../src/audio/metadata.js';
 import { createOnlinePlayback } from '../src/audio/online.js';
-import { describeAudioQualityFromInfo, parseFlacStreamInfoFromBuffer } from '../src/audio/quality.js';
+import { createAudioQualityProbe, describeAudioQualityFromInfo, describeDecodedQuality, parseFlacStreamInfoFromBuffer } from '../src/audio/quality.js';
 import { FakeElement } from './helpers/host.mjs';
 import { mp3Fixture } from './helpers/mp3.mjs';
 
@@ -21,6 +21,45 @@ function flacHeader(sampleRate = 44100, bits = 16, channels = 2) {
 function partialResponse(buffer, headers = {}) {
     return new Response(buffer, { status: 206, headers: { 'content-range': `bytes 0-${buffer.byteLength - 1}/1000000`, ...headers } });
 }
+
+test('local quality uses only the probe after the decoder takes ownership of the file', () => {
+    const metadata = createMetadata();
+    const decoded = { duration: 1, sampleRate: 48000, numberOfChannels: 2 };
+    const wav = new ArrayBuffer(44), header = new DataView(wav);
+    header.setUint32(0, 0x52494646);
+    header.setUint32(8, 0x57415645);
+    header.setUint32(12, 0x666d7420);
+    header.setUint32(16, 16, true);
+    header.setUint16(22, 2, true);
+    header.setUint32(24, 44100, true);
+    header.setUint16(34, 16, true);
+    for (const [name, data, label] of [
+        ['track.mp3', new ArrayBuffer(40000), 'MP3 320kbps'],
+        ['track.wav', wav, 'WAV 44.1kHz/16bit'],
+        ['track.flac', flacHeader(96000, 24), 'FLAC 96kHz/24bit'],
+        ['partial.flac', new ArrayBuffer(8), 'FLAC'],
+        ['partial.wav', new ArrayBuffer(8), 'WAV']
+    ]) {
+        metadata.resetQuality();
+        const probe = createAudioQualityProbe(data, name);
+        structuredClone(data, { transfer: [data] });
+        metadata.setLocalQuality(probe, decoded);
+        assert.equal(metadata.currentAudioQuality, label);
+    }
+});
+
+test('incomplete probes use available API fields without inventing source precision', () => {
+    for (const type of ['FLAC', 'WAV']) {
+        const probe = createAudioQualityProbe(new ArrayBuffer(8), '', { type });
+        const result = describeDecodedQuality(probe, { sampleRate: 48000 }, { sr: 44100 });
+        assert.equal(result.label, type + ' 44.1kHz');
+        assert.equal(result.decodedSampleRate, 48000);
+    }
+    const unknown = createAudioQualityProbe(new ArrayBuffer(0), '');
+    assert.equal(describeDecodedQuality(unknown, {}).label, '音频');
+    const mp3 = createAudioQualityProbe(new ArrayBuffer(0), 'track.mp3');
+    assert.equal(describeDecodedQuality(mp3, {}, { br: 192000 }).label, 'MP3 192kbps');
+});
 
 test('stream headers describe actual FLAC precision without assuming API or decoded precision', () => {
     for (const [rate, bits] of [[44100, 16], [96000, 24], [192000, 24]]) {
@@ -270,6 +309,45 @@ test('existing prefetch memory supplies FLAC precision without any extra network
     assert.equal(f.metadata.currentAudioQuality, 'FLAC 44.1kHz/24bit');
     assert.equal(f.headerCalls, 0); assert.equal(f.fullCalls, 0); assert.equal(f.playback.audioBuffer, null);
     assert.deepEqual(f.errors, []);
+    f.options.dispose();
+});
+
+test('promotion of MP3 without Xing or Info survives transfer and uses the original byte count', async () => {
+    const preloaded = mp3Fixture({ tag: '', bitrate: 320 });
+    const f = onlineFixture({ type: 'mp3', preloaded, br: 128000 });
+    await f.start();
+    f.playback.playbackState = { duration: 12 };
+    f.playback.decodePlaybackLoad = async (load, data, duration, probe) => {
+        assert.equal(probe.mp3Info, null);
+        const decodedDuration = data.byteLength * 8 / 320000;
+        structuredClone(data, { transfer: [data] });
+        assert.equal(data.byteLength, 0);
+        return { duration: decodedDuration, sampleRate: 48000 };
+    };
+    f.options.onComplete(await f.options.loadComplete());
+    assert.equal(f.metadata.currentAudioQuality, 'MP3 320kbps');
+    assert.equal(f.fullCalls, 0);
+    f.options.dispose();
+});
+
+test('a prefetched stream promotes from the same Blob and releases it without a new download', async () => {
+    const original = flacHeader();
+    const f = onlineFixture({ preloaded: original });
+    await f.start();
+    const blob = f.options.peekEncoded().blob;
+    assert.equal((await f.options.lyricSampleSource()).blob, blob);
+    f.playback.playbackState = { duration: 12 };
+    f.playback.decodePlaybackLoad = async (load, data, duration, probe, options) => {
+        assert.equal(options.promoting, true);
+        options.checkSource();
+        assert.deepEqual(data, original);
+        return { duration, sampleRate: 44100 };
+    };
+    const result = await f.options.loadComplete();
+    assert.equal(result.buffer.duration, 12);
+    f.options.releaseEncoded();
+    assert.equal(f.options.peekEncoded(), null);
+    assert.equal(f.fullCalls, 0);
     f.options.dispose();
 });
 

@@ -22,7 +22,7 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/playlist/file-picker.js` | Android 标准文件选择、取消保护和兼容入口分流 |
 | `src/lyrics/` | LRC/YRC/JSON 解析、来源优先级、在线匹配和歌词显示 |
 | `src/lyrics/timeline.js` | 普通与逐字歌词对齐、片段组合及翻译/罗马音附着 |
-| `src/lyrics/sync.js`、`sync-notice.js` | 单曲偏移、检测偏好、校准记录与提示撤销 |
+| `src/lyrics/sync.js`、`sync-records.js`、`sync-notice.js` | 单曲偏移、检测偏好、校准记录分组与迁移、提示撤销 |
 | `src/lyrics/sync-audio.js`、`sync-range.js` | 选段、音频缓存复用、流式分段读取与随播采样 |
 | `src/lyrics/sync-worker.js`、`sync-confidence.js` | 音频特征提取、双段评分和建议分级 |
 | `src/netease/` | API、登录、内容浏览、路由、歌单分页、下载 |
@@ -43,6 +43,7 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/ui/toolbar-visibility.js` | 顶部工具栏的闲置隐藏、交互唤醒与焦点保护 |
 | `src/ui/bottom-sheet.js` | 手机智能分析、循环设定和歌词同步共用的自由高度抽屉、边缘吸附、触摸与可视视口适配 |
 | `src/ui/music-visuals.js` | 频谱分带、峰值回落和波浪响应 |
+| `src/ui/visual-clock.js` | 特效刷新周期估计、动态分频与独立采样时钟 |
 | `src/ui/background-field.js` | 封面空间采样、加权模糊、色调映射与 WebGL 网格 |
 | `src/ui/background.js`、`background-thread.js`、`background-worker.js` | 背景绘制调度、主线程桥接、独立 Worker 与静态降级 |
 | `src/vendor/` | 前端库的固定源码与原许可证 |
@@ -67,7 +68,7 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 
 `playlist/plan.js` 是独立的播放顺序模型，维护原列表、临时待播、实际历史和原列表续播位置；`queue.js` 负责把选择交给播放核心。播放投影复用曲目对象，原列表增删、重排和替换通过具名方法更新结构版本。歌单来源绑定时验证曲目，后续以原列表引用和结构版本确认归属。UI 通过队列接口操作列表，预取查询计划中的实际下一首。
 
-预取状态由 `audio/prefetch.js` 持有。渲染器在更新播放进度时向 `onPlaybackProgress()` 传递剩余秒数，预取模块判断目标、阈值和重复请求。本地和在线加载分别通过 `takeLocalPreload()`、`takeNeteasePreload()` 接管结果。取消先作废状态再通知下游。歌词异常每轮渲染报告一次并暂停该轮更新，重建后恢复；网络、存储等失败由所属模块处理。
+预取状态由 `audio/prefetch.js` 持有。前台由渲染器传递剩余秒数，后台在线完整播放由预取模块按音频时钟定时检查。两者通过 `onPlaybackProgress()` 统一判断目标、阈值和重复请求。本地和在线加载分别通过 `takeLocalPreload()`、`takeNeteasePreload()` 接管结果。取消先作废状态再通知下游。歌词异常每轮渲染报告一次并暂停该轮更新，重建后恢复；网络、存储等失败由所属模块处理。
 
 ## 文档边界
 

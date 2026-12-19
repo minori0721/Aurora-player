@@ -119,6 +119,21 @@ test('reducing duplicate occurrences retains the active object rather than anoth
     assert.equal(f.queue.playlist[0], selected); assert.equal(f.queue.curIdx, 0);
 });
 
+test('removing the playing row keeps only a compatible preload for the selected successor', async () => {
+    for (const compatible of [true, false]) {
+        const f = fixture(), target = f.queue.playlist[2];
+        f.playback.playbackState.status = 'playing';
+        f.state.handler = () => reply([1, 3]);
+        await f.sync.restore(source, f.queue.playlist);
+        f.prefetch.isNextPreloadCompatible = (queue, index, track) =>
+            compatible && queue === f.queue.playlist && index === 2 && track === target;
+        const index = f.sync.resolveSelection(2);
+        assert.equal(index, 1);
+        assert.equal(f.queue.playlist[index], target);
+        assert.equal(f.events.includes('cancel-next'), !compatible);
+    }
+});
+
 test('removed playing track finishes uninterrupted and is removed when choosing another song', async () => {
     const f = fixture(), selected = f.queue.playlist[1];
     f.playback.playbackState.status = 'playing'; f.state.handler = () => reply([3, 1]);

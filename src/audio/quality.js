@@ -16,11 +16,8 @@ function formatSampleRate(sampleRate) {
     return sr >= 1000 ? (sr / 1000).toFixed(sr % 1000 === 0 ? 0 : 1) + 'kHz' : sr + 'Hz';
 }
 
-function getAverageBitrateKbps(bufferOrByteLength, durationSeconds) {
+function getAverageBitrateKbps(byteLength, durationSeconds) {
     const seconds = Number(durationSeconds || 0);
-    const byteLength = typeof bufferOrByteLength === 'number'
-        ? bufferOrByteLength
-        : Number(bufferOrByteLength?.byteLength || 0);
     if (!byteLength || seconds <= 0 || !Number.isFinite(seconds)) return null;
     return Math.round((byteLength * 8) / seconds / 1000);
 }
@@ -134,19 +131,15 @@ function createAudioQualityProbe(buffer, audioUrl, audioInfo = {}) {
     };
 }
 
-function describeAudioQualityFromBuffer(buffer, audioUrl, decodedBuffer, audioInfo = {}) {
-    const probe = audioInfo?._qualityProbe || null;
-    const type = (probe?.type || inferAudioTypeFromUrl(audioUrl || audioInfo?.url, audioInfo?.type)).toUpperCase();
+// decodeAudioData takes ownership of the encoded bytes, even when no header was recognized.
+function describeDecodedQuality(probe, decodedBuffer, audioInfo) {
+    const { type, byteLength, mp3Info, flacInfo, wavInfo } = probe;
     const duration = decodedBuffer?.duration || Number(audioInfo?.time || 0) / 1000 || 0;
-    const byteLength = probe?.byteLength || buffer?.byteLength || audioInfo?.size || 0;
     const averageBitrateKbps = getAverageBitrateKbps(byteLength, duration);
     const apiBitrateKbps = audioInfo?.br ? Math.round(audioInfo.br / 1000) : null;
-    const mp3Info = probe?.mp3Info || (type === 'MP3' ? parseMp3StreamInfo(buffer) : null);
     const bitrateKbps = mp3Info?.bitrateKbps || averageBitrateKbps || apiBitrateKbps;
     const decodedSampleRate = decodedBuffer?.sampleRate || null;
     const channels = decodedBuffer?.numberOfChannels || null;
-    const flacInfo = probe?.flacInfo || (type === 'FLAC' ? parseFlacStreamInfoFromBuffer(buffer) : null);
-    const wavInfo = probe?.wavInfo || (type === 'WAV' ? parseWavStreamInfoFromBuffer(buffer) : null);
     const sourceSampleRate = flacInfo?.sampleRate || wavInfo?.sampleRate || audioInfo?.sr || null;
     const sourceChannels = flacInfo?.channels || wavInfo?.channels || null;
     const bitsPerSample = flacInfo?.bitsPerSample || wavInfo?.bitsPerSample || null;
@@ -268,4 +261,4 @@ function parseFlacTagsFromArrayBuffer(buffer, maxPictureBytes = 12 * 1024 * 1024
     return Object.keys(tags).length ? tags : null;
 }
 
-export { createAudioQualityProbe, describeAudioQualityFromBuffer, describeAudioQualityFromInfo, formatSampleRate, inferAudioTypeFromUrl, parseFlacTagsFromArrayBuffer, parseFlacStreamInfoFromBuffer, parseWavStreamInfoFromBuffer };
+export { createAudioQualityProbe, describeDecodedQuality, describeAudioQualityFromInfo, formatSampleRate, inferAudioTypeFromUrl, parseFlacTagsFromArrayBuffer, parseFlacStreamInfoFromBuffer, parseWavStreamInfoFromBuffer };

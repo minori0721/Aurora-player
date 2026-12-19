@@ -2,6 +2,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createLyricSync } from '../src/lyrics/sync.js';
+import { findSyncRecord, saveSyncRecord } from '../src/lyrics/sync-records.js';
 import { analyzeLyrics, sampleWindows } from '../src/lyrics/sync-audio.js';
 import { confirmedOffset, segmentScore } from '../src/lyrics/sync-score.js';
 import { confirmPair, inspectFirst } from '../src/lyrics/sync-confidence.js';
@@ -229,6 +230,36 @@ test('fresh settings detect word timing by default, allow a late choice and reme
     assert.equal(el('action').hidden, true);
 });
 
+test('notice countdown pauses for hover and focus, restarts for undo and stops on dismissal', async t => {
+    const {workers, el} = fixture(t);
+    const animations = [];
+    el('notice-progress').animate = (frames, duration) => {
+        const animation = {
+            duration, play() { this.state = 'running'; }, pause() { this.state = 'paused'; },
+            cancel() { this.state = 'cancelled'; }
+        };
+        animations.push(animation);
+        return animation;
+    };
+    await Promise.resolve();
+    workers[0].finish(-1980);
+    workers[1].finish(-1980);
+    const notice = el('notice');
+    assert.equal(animations[0].duration, 10000);
+    notice.onpointerenter({pointerType: 'mouse'});
+    assert.equal(animations[0].state, 'paused');
+    notice.dispatchEvent({type: 'focusin'});
+    notice.onpointerleave();
+    assert.equal(animations[0].state, 'paused');
+    notice.dispatchEvent({type: 'focusout', relatedTarget: null});
+    assert.equal(animations[0].state, 'running');
+    el('notice-action').click();
+    assert.equal(animations[0].state, 'cancelled');
+    assert.equal(animations[1].duration, 8000);
+    el('dismiss').click();
+    assert.equal(animations[1].state, 'cancelled');
+});
+
 test('disabling detection persists across reloads and takes precedence over defaults', async t => {
     const {sync, workers, el, change, rows, playback} = fixture(t);
     change('detect', false);
@@ -392,19 +423,79 @@ test('only a confirmed normal result skips analysis on replay; old automatic rec
     change('auto', true);
     await Promise.resolve();
     workers[0].onmessage({data:{done:true,normal:true}});
-    const key = 'aurora.lyricSync.records';
+    const key = 'aurora.lyricSync.records.normal';
     const [saved] = JSON.parse(localStorage.getItem(key));
     assert.equal(saved.ms, 0);
     assert.equal(saved.manual, false);
     sync.load(rows, 'a');
     await Promise.resolve();
     assert.equal(workers.length, 1);
-    localStorage.setItem(key, JSON.stringify([{...saved,version:1,ms:500}]));
+    localStorage.setItem(key, JSON.stringify([{...saved,version:1}]));
     sync.load(rows, 'a');
     await Promise.resolve();
     assert.equal(sync.offset, 0);
     assert.equal(workers.length, 2);
     sync.load();
+});
+
+test('each automatic group evicts only its own oldest entry, never an accepted suggestion', async t => {
+    const {workers, el, sync, rows} = fixture(t);
+    await Promise.resolve();
+    workers[0].finish(-1980);
+    workers[1].finish(-1980);
+    el('notice-action').click();
+    const prefix = 'aurora.lyricSync.records.';
+    const [accepted] = JSON.parse(localStorage.getItem(prefix + 'manual'));
+    assert.equal(accepted.manual, true);
+    const automatic = (key, ms) => ({key, ms, manual: false, version: 2, scope: ''});
+    const batch = ms => Array.from({length: 3000}, (_, i) => automatic(ms + ':' + i, ms));
+    localStorage.setItem(prefix + 'normal', JSON.stringify(batch(0)));
+    localStorage.setItem(prefix + 'corrected', JSON.stringify(batch(500)));
+    for (const [group, ms] of [['normal', 0], ['corrected', 500]]) {
+        assert.ok(saveSyncRecord(group, automatic(group, ms)));
+        const saved = JSON.parse(localStorage.getItem(prefix + group));
+        assert.equal(saved.length, 3000);
+        assert.equal(saved[0].key, group);
+        assert.equal(saved.at(-1).key, ms + ':2998');
+    }
+    saveSyncRecord(accepted.key, automatic(accepted.key, 0));
+    sync.load(rows, 'a');
+    assert.equal(sync.offset, -1.98);
+    el('reset').click();
+    assert.equal(findSyncRecord(accepted.key, true, true, 2, ''), undefined);
+    sync.load();
+});
+
+test('migration keeps the original list after a partial write and retries without losing manual zero', t => {
+    const {sync} = fixture(t);
+    sync.load();
+    const key = 'aurora.lyricSync.records';
+    const entries = [
+        {key:'a', manual:true, ms:0, version:1},
+        {key:'b', manual:false, scope:'source', ms:-350, version:2},
+        {key:'c', manual:false, scope:'source', ms:0, version:2}
+    ];
+    localStorage.setItem(key, JSON.stringify(entries));
+    const write = localStorage.setItem;
+    localStorage.setItem = (k, v) => {
+        if (k === key + '.corrected') throw new Error('quota');
+        write(k, v);
+    };
+    const get = id => findSyncRecord(id, true, true, 2, 'source');
+    assert.deepEqual(get('a'), entries[0]);
+    assert.deepEqual(JSON.parse(localStorage.getItem(key)), entries);
+    localStorage.setItem = write;
+    assert.deepEqual(get('b'), entries[1]);
+    assert.equal(localStorage.getItem(key), null);
+    for (const entry of entries) assert.deepEqual(get(entry.key), entry);
+    assert.equal(findSyncRecord('b', true, false, 2, 'source'), undefined);
+    assert.equal(findSyncRecord('c', true, false, 2, 'other'), undefined);
+    assert.ok(saveSyncRecord('b', {...entries[1], ms:0}));
+    assert.equal(localStorage.getItem(key + '.corrected'), null);
+    assert.equal(get('b').ms, 0);
+    localStorage.setItem(key, JSON.stringify([{...entries[0], ms:500}, ...entries.slice(1)]));
+    assert.equal(get('a').ms, 0);
+    assert.equal(get('b').ms, 0);
 });
 
 test('stream sample waits for buffer and aborts on hide without retrying the network on resume', async t => {

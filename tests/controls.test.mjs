@@ -244,6 +244,7 @@ for (const playing of [false, true]) for (const finish of ['pointerup', 'pointer
 test('keyboard seek creates one PCM source while playing and none while paused', t => {
     const f = fixture(t);
     const player = createPlayback({
+        prefetch: { syncBackgroundPrefetch() {} },
         dom: f.dom, queue: withBaseQueue(f.queue), loop: { loopState: { active: false } },
         analysis: { cancelPreviewTimer() {} }, controls: f.controls, lyrics: { syncWordLyricPlayback() {} },
         content: { updateMusicMiniPlayer() {} }, onlinePlaylist: {}, render: { scheduleRender() {} }

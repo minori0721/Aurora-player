@@ -44,7 +44,7 @@ function spectrum(count, bins, binHz) {
         const octave = Math.log2(hz / 1000);
         return Math.max(0, octave + 1, 2 * octave) * 255 / 70;
     });
-    return { count, bins, binHz, levels, peaks, ages, edges, boost };
+    return { count, bins, binHz, levels, peaks, ages, edges, boost, energy: new Float32Array(count) };
 }
 
 function barEnergy(data, lo, hi, boost) {
@@ -59,14 +59,14 @@ function barEnergy(data, lo, hi, boost) {
     return Math.sqrt(sum / (hi - lo)) / 255;
 }
 
-function drawBars(ctx, w, h, data, bars, dt, gain) {
-    const { count, levels, peaks, ages, edges } = bars;
+function drawBars(ctx, w, h, playing, bars, dt, gain) {
+    const { count, levels, peaks, ages, energy } = bars;
     const pitch = w / count, width = Math.max(1, Math.floor(pitch * .76));
     const height = Math.min(200, h * .24);
     ctx.fillStyle = 'rgba(255,255,255,.30)';
     for (let i = 0; i < count; i++) {
-        const target = barEnergy(data, edges[i], edges[i + 1], bars.boost[i]) * gain;
-        const level = levels[i] = follow(levels[i], target, dt, .030, data ? .160 : .075);
+        const target = playing ? energy[i] * gain : 0;
+        const level = levels[i] = follow(levels[i], target, dt, .030, playing ? .160 : .075);
         if (level >= peaks[i]) {
             peaks[i] = level;
             ages[i] = 0;
@@ -133,20 +133,41 @@ function drawRibbon(ctx, w, h, layer, phase, amplitude, opacity, paint) {
 export function createMusicVisuals() {
     let mode, last, stoppedAt, bars, paint, paintWidth, palette;
     let gain = 0, opacity = 0, shimmer = 0, previous;
-    const bands = new Float32Array(3), phases = new Float64Array(3);
+    const bands = new Float32Array(3), from = new Float64Array(3), phases = new Float64Array(3);
+    let sampledAt;
     function reset() {
         mode = last = stoppedAt = bars = paint = palette = undefined;
         gain = opacity = shimmer = 0;
-        previous = undefined;
+        previous = sampledAt = undefined;
         phases.fill(0);
         bands.fill(0);
     }
-    function draw(ctx, effect, w, h, data, binHz, colors, now) {
+    function sample(effect, w, data, binHz, now) {
         if (mode !== effect) reset();
         mode = effect;
+        if (mode === 'bars') {
+            const count = w < 600 ? 40 : 88;
+            if (count !== bars?.count || binHz !== bars.binHz || data.length !== bars.bins) {
+                bars = spectrum(count, data.length, binHz);
+            }
+            for (let i = 0; i < count; i++) {
+                bars.energy[i] = barEnergy(data, bars.edges[i], bars.edges[i + 1], bars.boost[i]);
+            }
+            return;
+        }
+        const dt = sampledAt === undefined ? 1 / 60 : Math.min(.08, (now - sampledAt) / 1000);
+        sampledAt = now;
+        from[0] = bands[0];
+        from[1] = bands[1];
+        from[2] = shimmer;
+        previous ??= data.slice();
+        updateRibbons(bands, data, previous, binHz, dt);
+        shimmer = follow(shimmer, bands[2], dt, .16, .26);
+    }
+    function draw(ctx, w, h, playing, colors, now) {
         const dt = last === undefined ? 1 / 60 : Math.min(.08, (now - last) / 1000);
         last = now;
-        if (data) stoppedAt = undefined;
+        if (playing) stoppedAt = undefined;
         else {
             stoppedAt ??= now;
             if (now - stoppedAt >= (mode === 'bars' ? 920 : 800)) {
@@ -154,12 +175,9 @@ export function createMusicVisuals() {
                 return;
             }
         }
-        gain = clamp(gain + dt * (data ? 1 : -1) / (mode === 'bars' ? .28 : .5));
+        gain = clamp(gain + dt * (playing ? 1 : -1) / (mode === 'bars' ? .28 : .5));
         if (mode === 'bars') {
-            const bins = data?.length ?? bars.bins;
-            const count = w < 600 ? 40 : 88;
-            if (count !== bars?.count || binHz !== bars.binHz || bins !== bars.bins) bars = spectrum(count, bins, binHz);
-            drawBars(ctx, w, h, data, bars, dt, gain);
+            drawBars(ctx, w, h, playing, bars, dt, gain);
             return;
         }
         if (!paint || paintWidth !== w || palette !== colors) {
@@ -167,21 +185,27 @@ export function createMusicVisuals() {
             paintWidth = w;
             palette = colors;
         }
-        if (!data) previous = undefined;
-        else previous ??= data.slice();
-        updateRibbons(bands, data, previous, binHz, dt);
-        // Group nearby attacks into one swell before expanding its visible range.
-        shimmer = follow(shimmer, bands[2], dt, .16, .26);
-        phases[0] += dt * (.46 + bands[0] * 1.65);
-        phases[1] -= dt * (.42 + bands[1] * 1.12);
-        phases[2] += dt * (.78 + shimmer * 1.5);
-        const max = Math.max(bands[0], bands[1], shimmer);
-        opacity = follow(opacity, data ? Math.min(1, max * 6) : 0, dt, .14, .23);
-        for (let i = 0; i < 2; i++) {
-            drawRibbon(ctx, w, h, i, phases[i], bands[i] * 1.12 * gain, opacity * clamp(bands[i] * 12), paint[i]);
+        if (!playing) {
+            previous = sampledAt = undefined;
+            updateRibbons(bands, null, null, 0, dt);
+            shimmer = follow(shimmer, bands[2], dt, .16, .26);
         }
-        const amplitude = 1.15 * (1 - Math.exp(-3.3 * shimmer));
-        drawRibbon(ctx, w, h, 2, phases[2], amplitude * gain, opacity * clamp(shimmer * 12), paint[2]);
+        // Blend only the display values. The next onset always uses real samples.
+        const mix = playing ? clamp(((now - sampledAt) / 1000 + dt) * 60) : 1;
+        const bass = from[0] + (bands[0] - from[0]) * mix;
+        const mid = from[1] + (bands[1] - from[1]) * mix;
+        const high = from[2] + (shimmer - from[2]) * mix;
+        phases[0] += dt * (.46 + bass * 1.65);
+        phases[1] -= dt * (.42 + mid * 1.12);
+        phases[2] += dt * (.78 + high * 1.5);
+        const max = Math.max(bass, mid, high);
+        opacity = follow(opacity, playing ? Math.min(1, max * 6) : 0, dt, .14, .23);
+        for (let i = 0; i < 2; i++) {
+            const level = i === 0 ? bass : mid;
+            drawRibbon(ctx, w, h, i, phases[i], level * 1.12 * gain, opacity * clamp(level * 12), paint[i]);
+        }
+        const amplitude = 1.15 * (1 - Math.exp(-3.3 * high));
+        drawRibbon(ctx, w, h, 2, phases[2], amplitude * gain, opacity * clamp(high * 12), paint[2]);
     }
-    return { draw, reset, active: effect => mode === effect };
+    return { sample, draw, reset, active: effect => mode === effect };
 }

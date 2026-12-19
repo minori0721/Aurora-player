@@ -176,18 +176,53 @@ function queueFixture(t) {
         setPlaybackStatus: value => { playback.playbackState.status = value; }, getActiveCustomLoop: () => null, getCurrentTime: () => 0,
         startAudio: () => played.push('replay') };
     const onlinePlaylist = { resolveSyncedSelection: index => index, finishSyncedEmptyQueue: () => false };
+    const prefetch = { hasLockedNextPreloadTarget: () => false, keepOnlyNextTarget() {}, resetPrefetchAttempt() {},
+        prefetchUpcomingNeteaseDetails() {}, cancelNextPreload() {}, prewarmNextNeteaseSongUrl() {}, retargetNextPreload() {} };
     queue = createQueue({ playback, imports: { showImportSummary() {} }, content: { setMainMusicEntityLinks() {}, updateMusicMiniPlayer() {},
         clearMusicQueueFeedback() { feedbackClears.push(true); } },
         covers: { setMainCover() {} }, debug: { log() {} }, dom: { el: { title: {}, img: { style: {} }, modeBtn: modeButton } },
         onlinePlaylist, persistence: { schedulePlaylistStateSave() {}, schedulePlaylistTrackSave() {} },
         playlistView: { renderPlaylist() {}, ensurePlaylistRenderedAndActive() {} },
-        prefetch: { hasLockedNextPreloadTarget: () => false, keepOnlyNextTarget() {}, resetPrefetchAttempt() {},
-            prefetchUpcomingNeteaseDetails() {}, cancelNextPreload() {}, prewarmNextNeteaseSongUrl() {}, retargetNextPreload() {} },
+        prefetch,
         onlinePlayback: { playNeteaseSong: async song => played.push(song.id) }
     });
     queue.replaceQueue([track(1), track(2), track(3)], { index: 0 }); queue.initialize();
-    return { queue, played, stopped, feedbackClears, elements, playback, modeButton, onlinePlaylist };
+    return { queue, played, stopped, feedbackClears, elements, playback, modeButton, onlinePlaylist, prefetch };
 }
+
+test('a page append protects the current handoff but a new successor replaces a self-preload', t => {
+    const { queue, playback, prefetch } = queueFixture(t);
+    queue.replaceQueue([track(1)], { index: 0 });
+    prefetch.nextPreloadIndex = 0;
+    prefetch.hasLockedNextPreloadTarget = () => true;
+    let cancelled = 0;
+    prefetch.cancelNextPreload = () => cancelled++;
+    playback.hasAudio = false;
+    queue.appendBaseTracks([track(2)]);
+    assert.equal(cancelled, 0);
+    playback.hasAudio = true;
+    queue.replaceQueue([track(1)], { index: 0 });
+    queue.enqueueTemporary([track(8)]);
+    assert.equal(cancelled, 1);
+});
+
+test('prefetch waits at a loading page boundary but respects temporary entries and completed wraparound', t => {
+    const { queue, onlinePlaylist } = queueFixture(t);
+    queue.replaceQueue([track(1), track(2)], { importToken: 'active', index: 1 });
+    const data = onlinePlaylist.currentPlaylistData = {
+        imported: true, importToken: 'active', queueRef: queue.basePlaylist, loading: true
+    };
+    assert.equal(queue.getNextPlaylistIndex(), null);
+    queue.enqueueTemporary([track(8)]);
+    assert.equal(queue.playlist[queue.getNextPlaylistIndex()].songId, 8);
+    queue.clearTemporaryQueue();
+    assert.equal(queue.getNextPlaylistIndex(), null);
+    data.loading = false;
+    assert.equal(queue.getNextPlaylistIndex(), 0);
+    data.loading = true;
+    queue.appendBaseTracks([track(3)]);
+    assert.equal(queue.getNextPlaylistIndex(), 2);
+});
 
 for (const action of ['resume', 'replace', 'cancel', 'incomplete']) {
     test('waiting for a playlist page: ' + action, async t => {

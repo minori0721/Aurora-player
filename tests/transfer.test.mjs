@@ -52,6 +52,134 @@ function prefetchFixture(size = 1024, lyrics) {
     return { prefetch, auth, queue, calls, resolver, transfers, resolved, playback };
 }
 
+function backgroundFixture(t, size) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = prefetchFixture(size);
+    const previous = globalThis.document;
+    const page = globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+    t.after(() => { globalThis.document = previous; });
+    f.queue.currentTrack = Object.assign(f.queue.playlist[0], { netease: true, songId: 1 });
+    Object.assign(f.playback, {
+        playbackPreference: 'complete', audioContextRunning: true, audioBuffer: { duration: 120 },
+        _currentPlayActionToken: 1, remaining: 30, getCurrentTime() { return 120 - this.remaining; }
+    });
+    f.playback.playbackState.duration = 120;
+    f.prefetch.initialize();
+    f.setHidden = hidden => {
+        page.hidden = hidden;
+        page.dispatchEvent(new Event('visibilitychange'));
+    };
+    return f;
+}
+
+test('hidden playback shares the URL, body and foreground attempt after a size update', async t => {
+    const f = backgroundFixture(t, 0);
+    f.setHidden(true);
+    f.resolved.audioInfo.size = 1024;
+    f.prefetch.prewarmNextNeteaseSongUrl();
+    await tick();
+    f.playback.remaining = 22;
+    t.mock.timers.tick(8000);
+    assert.equal(f.calls.bodies, 0);
+    f.playback.remaining = 14;
+    t.mock.timers.tick(8000);
+    assert.ok(f.prefetch.nextSongFetchPromise);
+    f.setHidden(false);
+    f.prefetch.onPlaybackProgress(14);
+    f.setHidden(true);
+    t.mock.timers.tick(9000);
+    await tick();
+    assert.equal(f.calls.urls, 1);
+    assert.equal(f.calls.bodies, 1);
+    assert.ok((await f.prefetch.takeNeteasePreload(2)).ab);
+});
+
+test('hidden timer checks the audio clock and follows the new next track at the 16 MiB boundary', async t => {
+    const f = backgroundFixture(t);
+    f.setHidden(true);
+    f.queue.playlist[1] = { netease: true, songId: 3, songData: { size: 16 * 1024 * 1024 } };
+    f.prefetch.retargetNextPreload();
+    f.playback.remaining = 27;
+    t.mock.timers.tick(5100);
+    assert.equal(f.calls.urls, 0);
+    f.playback.remaining = 24;
+    t.mock.timers.tick(3000);
+    await tick();
+    assert.equal(f.calls.bodies, 1);
+    assert.ok((await f.prefetch.takeNeteasePreload(3)).ab);
+});
+
+test('pause, context suspension, seek and visibility changes replace the pending wakeup', async t => {
+    const f = backgroundFixture(t, 0);
+    f.setHidden(true);
+    f.playback.remaining = 24;
+    f.playback.playbackState.isPlaying = false;
+    f.prefetch.syncBackgroundPrefetch();
+    t.mock.timers.tick(6000);
+    f.playback.playbackState.isPlaying = true;
+    f.playback.audioContextRunning = false;
+    f.prefetch.syncBackgroundPrefetch();
+    t.mock.timers.tick(6000);
+    f.playback.audioContextRunning = true;
+    f.prefetch.syncBackgroundPrefetch();
+    f.playback.remaining = 80;
+    f.prefetch.syncBackgroundPrefetch();
+    t.mock.timers.tick(10000);
+    f.setHidden(false);
+    f.playback.remaining = 23;
+    t.mock.timers.tick(60000);
+    assert.equal(f.calls.urls, 0);
+    f.setHidden(true);
+    t.mock.timers.tick(1);
+    await tick();
+    assert.equal(f.calls.bodies, 1);
+});
+
+test('hidden prefetch uses current credentials and quality and keeps the mobile size cap', async t => {
+    const f = backgroundFixture(t, 33 * 1024 * 1024);
+    globalThis.matchMedia = () => ({ matches: true });
+    f.playback.remaining = 20;
+    const resolved = [];
+    f.resolver.resolveNeteaseAudioUrlWithTimeout = async (id, cookie, level) => {
+        resolved.push([id, cookie, level]);
+        return f.resolved;
+    };
+    f.setHidden(true);
+    f.auth.authGeneration++;
+    f.auth.neteaseCookie = 'new';
+    f.prefetch.cancelNextPreload();
+    f.auth.neteaseQuality = 'lossless';
+    f.prefetch.cancelNextPreload();
+    t.mock.timers.tick(1);
+    await tick();
+    assert.deepEqual(resolved, [[2, 'new', 'lossless']]);
+    assert.equal(f.calls.bodies, 0);
+    assert.equal(f.prefetch.nextPreloadStatus, 'url-ready');
+});
+
+test('hidden playback ignores streaming, local, looping, missing or stale targets', t => {
+    const f = backgroundFixture(t);
+    const { playback, queue } = f;
+    f.setHidden(true);
+    playback.remaining = 10;
+    playback._currentPlayActionToken++;
+    t.mock.timers.tick(20000);
+    for (const [object, key, value] of [
+        [playback, 'playbackPreference', 'stream'], [playback, 'isStreaming', true],
+        [queue, 'currentTrack', { file: {} }], [queue.playlist, 1, { file: {} }],
+        [queue, 'playMode', 2], [playback, 'getActiveCustomLoop', () => ({ start: 1, end: 4 })],
+        [queue, 'getNextPlaylistIndex', () => null], [queue, 'getNextPlaylistIndex', () => 0]
+    ]) {
+        const saved = object[key];
+        object[key] = value;
+        f.prefetch.syncBackgroundPrefetch();
+        t.mock.timers.tick(20000);
+        assert.equal(f.calls.urls, 0, key);
+        assert.equal(f.prefetch.nextPreloadKind, 'none', key);
+        object[key] = saved;
+    }
+});
+
 test('repeated progress updates share one URL, audio and lyric request', async () => {
     const ids = [];
     const f = prefetchFixture(1024, { prefetchLyricById(id) { ids.push(id); }, cancelLyricPrefetch() {} });
@@ -102,6 +230,44 @@ test('local files and loop modes never launch next-song lyric prefetch', async (
         await f.prefetch.prefetchNextSong(1);
     }
     assert.deepEqual(ids, []);
+});
+
+test('playback promotes and takes a pending URL without starting a second resolution or a body', async () => {
+    const f = prefetchFixture();
+    const pending = Promise.withResolvers();
+    let priority;
+    f.resolver.resolveNeteaseAudioUrlWithTimeout = (id, cookie, level, options) => {
+        f.calls.urls++;
+        priority = options.requestPriority;
+        return pending.promise;
+    };
+    f.prefetch.prewarmNextNeteaseSongUrl();
+    assert.equal(priority.value, 'idle');
+    f.prefetch.beginOnlineTrack(2);
+    const taking = f.prefetch.takeNeteasePreload(2, { preferStream: true });
+    assert.equal(priority.value, 'interactive');
+    pending.resolve(f.resolved);
+    assert.deepEqual((await taking).resolved.candidates, f.resolved.candidates);
+    assert.equal(f.calls.urls, 1);
+    assert.equal(f.calls.bodies, 0);
+    assert.equal(await f.prefetch.takeNeteasePreload(2), null);
+});
+
+test('a pending URL cannot be adopted after cancellation, account or quality changes', async () => {
+    for (const change of ['cancel', 'account', 'quality']) {
+        const f = prefetchFixture();
+        const pending = Promise.withResolvers(), controller = new AbortController();
+        f.resolver.resolveNeteaseAudioUrlWithTimeout = () => pending.promise;
+        f.prefetch.prewarmNextNeteaseSongUrl();
+        const taking = f.prefetch.takeNeteasePreload(2, { signal: controller.signal });
+        if (change === 'cancel') controller.abort();
+        if (change === 'account') f.auth.authGeneration++;
+        if (change === 'quality') f.auth.neteaseQuality = 'lossless';
+        pending.resolve(f.resolved);
+        if (change === 'cancel') await assert.rejects(taking, { name: 'AbortError' });
+        else assert.equal(await taking, null);
+        f.prefetch.cancelNextPreload();
+    }
 });
 
 test('URL prewarm and body download share one resolution; repeated requests do not redownload', async () => {

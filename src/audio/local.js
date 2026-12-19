@@ -148,7 +148,7 @@ export function createLocalPlayback({
             playbackService.commitDecodedAudio(myPlayToken, decodedBuffer);
             domService.el.bufferLine.style.setProperty('--buffered', '100%');
 
-            metadataService.setLocalQuality(track.file, ab, decodedBuffer, localQualityProbe);
+            metadataService.setLocalQuality(localQualityProbe, decodedBuffer);
             debugService.log(`音质：${metadataService.currentAudioQuality}`);
 
             if(domService.el.artist.textContent === "Loading...") domService.el.artist.textContent = "Ready";

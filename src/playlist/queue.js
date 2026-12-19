@@ -26,13 +26,18 @@ export function createQueue({
         songActionsService?.setCurrentTrack(plan.current);
     }
 
+    function reconcileNextPreload() {
+        prefetchService.retargetNextPreload();
+        const locked = prefetchService.nextPreloadIndex;
+        if (!prefetchService.hasLockedNextPreloadTarget(playlist, locked)) return;
+        // 切歌接管期间，分页追加不能取消已经选中的曲目。
+        if (locked === plan.index && !playbackService.hasAudio) return;
+        if (locked !== getNextPlaylistIndex()) prefetchService.cancelNextPreload({ resetDetails: false });
+    }
+
     function changed() {
         syncCurrentTrack();
-        prefetchService.retargetNextPreload();
-        const locked = prefetchService.hasLockedNextPreloadTarget(playlist, prefetchService.nextPreloadIndex)
-            ? prefetchService.nextPreloadIndex : null;
-        const next = plan.nextIndex(playMode);
-        if (locked !== null && locked !== next) prefetchService.cancelNextPreload({ resetDetails: false });
+        reconcileNextPreload();
         playlistViewService.ensurePlaylistRenderedAndActive();
         persistenceService.schedulePlaylistStateSave(true);
         contentService.updateMusicMiniPlayer();
@@ -81,6 +86,15 @@ export function createQueue({
         return accepted && version === replaceVersion && queueRef === playlist;
     }
 
+    function needsNextPage(data) {
+        return ownsImport(data) && data.loading && playMode === 0
+            && !plan.pending.length && !plan.forward.length && plan.baseIndex >= plan.base.length - 1;
+    }
+
+    function getNextPlaylistIndex() {
+        return needsNextPage(onlinePlaylistService.currentPlaylistData) ? null : plan.nextIndex(playMode);
+    }
+
     function handleNext(e) {
         if (playlist.length === 0) {
             playbackService.setPlaybackStatus('idle');
@@ -99,8 +113,7 @@ export function createQueue({
         if (!plan.pending.length && !plan.forward.length && onlinePlaylistService.finishSyncedEmptyQueue()) return;
 
         const data = onlinePlaylistService.currentPlaylistData;
-        if (ownsImport(data) && data.loading && playMode === 0
-            && !plan.pending.length && !plan.forward.length && plan.baseIndex >= plan.base.length - 1) {
+        if (needsNextPage(data)) {
             advance = { data, track: plan.current, paused: false };
             playbackService.stopAudio('loading');
             importsService.showImportSummary('正在等待歌单继续加载下一首…', false);
@@ -315,7 +328,11 @@ export function createQueue({
         indexOfTrack(track) { return plan.indexOf(track); },
         findSongIndexes(id) { return plan.findSongIndexes(id); },
         restoreManualState(state) { plan.restoreManual(state); syncCurrentTrack(); },
-        appendBaseTracks(tracks) { plan.appendBaseTracks(tracks); afterBaseChange(); },
+        appendBaseTracks(tracks) {
+            plan.appendBaseTracks(tracks);
+            syncCurrentTrack();
+            reconcileNextPreload();
+        },
         replaceBaseTracks(tracks, index) { plan.replaceBaseTracks(tracks, index); afterBaseChange(); },
         removeBaseTrack(index, selectedIndex) { plan.removeBaseTrack(index, selectedIndex); afterBaseChange(); },
         sortBaseTracks(compare) { plan.sortBaseTracks(compare); afterBaseChange(); },
@@ -323,7 +340,7 @@ export function createQueue({
         playTemporaryNow,
         clearTemporaryQueue,
         confirmReplaceQueue,
-        getNextPlaylistIndex() { return plan.nextIndex(playMode); },
+        getNextPlaylistIndex,
         getDetailEntries(lockedIndex = null, loading = false) { return plan.detailEntries(playMode, lockedIndex, loading); },
         get playMode() { return playMode; },
         handleNext,

@@ -278,7 +278,7 @@ export function createPlaylistSync({
         const target = baseQueue()[index];
         if (!bound() || !temporaryCurrent || !target || target === temporaryCurrent) return index;
         const oldIndex = baseQueue().indexOf(temporaryCurrent);
-        prefetch.cancelNextPreload();
+        if (!prefetch.isNextPreloadCompatible(queue.playlist, index, target)) prefetch.cancelNextPreload();
         queue.removeBaseTrack(oldIndex, baseIndex() >= oldIndex ? baseIndex() - 1 : baseIndex());
         temporaryCurrent = null;
         updateBinding();

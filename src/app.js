@@ -80,6 +80,7 @@ sealPorts(ports);
 ports.analysis.initialize();
 ports.playlistView.initialize();
 ports.playback.initialize();
+ports.prefetch.initialize();
 ports.cache.initialize();
 ports.panels.initialize();
 ports.lyrics.initialize();

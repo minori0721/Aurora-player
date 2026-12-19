@@ -1,4 +1,4 @@
-import { describeAudioQualityFromBuffer, describeAudioQualityFromInfo } from './quality.js';
+import { describeDecodedQuality, describeAudioQualityFromInfo } from './quality.js';
 import { extractLyricsText } from '../lyrics/parser.js';
 
 export function createMetadata({
@@ -77,11 +77,9 @@ export function createMetadata({
             decoded = true;
             setOnlineQuality(quality);
         },
-        setLocalQuality(file, data, buffer, probe) {
+        setLocalQuality(probe, buffer) {
             if (currentAudioQuality || !buffer.duration) return;
-            currentAudioQuality = describeAudioQualityFromBuffer(data, file.name, buffer, {
-                type: file.name.split('.').pop().toLowerCase(), size: file.size, _qualityProbe: probe
-            }).label;
+            currentAudioQuality = describeDecodedQuality(probe, buffer).label;
         }
     };
 }

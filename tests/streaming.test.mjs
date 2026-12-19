@@ -37,6 +37,7 @@ function fixture(t, mediaElement = new Media(), loadComplete) {
     const queue = withBaseQueue({ playlist: [{ name: 'one' }, { name: 'two' }], curIdx: 0, playMode: 0, handleNext() { nextCalls++; } });
     const loop = { loopState: { active: false } };
     const player = createPlayback({
+        prefetch: { syncBackgroundPrefetch() {} },
         dom: { el }, queue, loop, download: { setCurrentTrack() {} },
         analysis: { cancelPreviewTimer() {}, cancelLoopAnalysisRun() {} }, controls: { cancelProgressDrag() {}, syncToolbarVisibility() {} },
         lyrics: { cancelLocalLyricSession() {}, syncWordLyricPlayback() {} }, content: { updateMusicMiniPlayer() {} },
@@ -347,9 +348,34 @@ test('native end advances once and events from a disposed media cannot advance t
     f.element.dispatchEvent({ type: 'ended' }); assert.equal(f.nextCalls, 1);
 });
 
+test('a stream can start behind a busy decoder and share its queued promotion while paused', async t => {
+    const busy = Promise.withResolvers();
+    const f = fixture(t, new Media(), async () => ({
+        buffer: await f.player.decodePlaybackLoad(f.load, new ArrayBuffer(16), 120, {}, { promoting: true })
+    }));
+    const audio = Audio.instances.at(-1);
+    audio.decodeHook = () => busy.promise;
+    const active = f.player.decodePlaybackLoad(f.load, new ArrayBuffer(8), 60);
+    await f.ready;
+    f.player.finishPlaybackLoad(f.load);
+    await tick();
+    assert.equal(f.element.paused, false);
+    f.player.requestPlaybackPause();
+    const first = f.player.ensureCompleteAudio();
+    assert.equal(f.player.ensureCompleteAudio(), first);
+    await tick();
+    assert.equal(audio.decodeCalls.length, 1);
+    busy.resolve(audio.decoded);
+    await active;
+    assert.equal(await first, audio.decoded);
+    assert.equal(f.fullCalls, 1);
+    assert.equal(audio.decodeCalls.length, 2);
+    assert.equal(f.player.playbackState.status, 'paused');
+});
+
 test('PCM budget refuses unsafe promotion before decode', async t => {
     const f = fixture(t); await f.ready;
-    await assert.rejects(f.player.decodeCompleteData(new ArrayBuffer(4), 36000), /占用过高/);
+    await assert.rejects(f.player.decodePlaybackLoad(f.load, new ArrayBuffer(4), 36000, {}, { promoting: true }), /占用过高/);
     assert.equal(Audio.instances.at(-1).decodeCalls.length, 0);
 });
 

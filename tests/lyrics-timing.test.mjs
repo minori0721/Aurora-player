@@ -98,8 +98,11 @@ test('main lyrics, subtitles and unchanged timed words share one inner visual wr
     assert.deepEqual(original.children.map(word => [word.textContent, word.dataset.start, word.dataset.dur]), [['First ', 0, 250], ['longword', 250, 700]]);
 });
 
-function renderer(t, cues = [.05, .4]) {
+function renderer(t, cues = [.05, .4], mobile = false) {
     const { host, frames, timers } = createHost();
+    const motion = new FakeElement();
+    motion.matches = false;
+    host.matchMedia = query => query.includes('reduced-motion') ? motion : {matches: mobile};
     let clock = 100, offset = clock, paused = 0, current = -1, frozen = false;
     const basic = [], highlights = [];
     const playbackState = { isPlaying: true, duration: 20 };
@@ -136,18 +139,23 @@ function renderer(t, cues = [.05, .4]) {
     const status = (playing, time = getCurrentTime()) => {
         paused = time; offset = clock - time * 1000; playbackState.isPlaying = playing; render.scheduleRender(true);
     };
-    return { frame, render, highlights, basic, timers, frames, el, host, playbackState, analyser,
+    return { frame, render, highlights, basic, timers, frames, el, host, playbackState, analyser, motion,
         status, setCues(next) { cues = next; current = -1; }, freeze() { paused = getCurrentTime(); frozen = true; } };
 }
 
-for (const [mode, hz] of [['snow', 180], ['bars', 120], ['waves', 144], ['snow', 60]]) {
-    test(`${mode} limits canvas work at ${hz}Hz without throttling lyric cues`, t => {
-        const f = renderer(t, [.025]);
+for (const [mode, hz, fps, mobile] of [
+    ['snow', 180, 180], ['bars', 120, 120], ['waves', 144, 144], ['snow', 60, 60],
+    ['waves', 240, 120], ['bars', 165, 165], ['waves', 75, 75], ['waves', 90, 90],
+    ['waves', 180, 90, true], ['bars', 144, 72, true], ['snow', 120, 120, true]
+]) {
+    test(`${mode} draws ${fps} fps at ${hz}Hz without oversampling or delaying lyrics`, t => {
+        const f = renderer(t, [.025], mobile);
         f.el.effectSel.value = mode;
         f.el.effectSel.dispatchEvent({ type: 'change' });
         const start = f.host.__auroraPerf.canvasClearCount;
         for (let i = 0; i < hz; i++) f.frame(100 + i * 1000 / hz);
-        assert.equal(f.host.__auroraPerf.canvasClearCount - start, 60);
+        assert.equal(f.host.__auroraPerf.canvasClearCount - start, fps);
+        assert.equal(f.analyser.reads, 60);
         assert.ok(f.highlights[0].at >= 125 && f.highlights[0].at <= 125 + 1000 / hz);
     });
 }
@@ -175,8 +183,67 @@ test('switching effects restores FFT size and smoothing, including after a pause
     assert.equal(f.analyser.reads, 9);
 });
 
+test('sustained frame loss lowers the drawing rate, stable frames restore it, and a monitor switch is detected', t => {
+    const f = renderer(t, []);
+    f.el.effectSel.value = 'waves';
+    f.status(true);
+    let now = 100;
+    f.frame(now);
+    function windowAt(hz, busy = false) {
+        const start = f.host.__auroraPerf.canvasClearCount;
+        for (let i = 0; i < 60; i++) f.frame(now += (busy && i % 4 === 0 ? 2 : 1) * 1000 / hz);
+        return f.host.__auroraPerf.canvasClearCount - start;
+    }
+    assert.equal(windowAt(180, true), 60);
+    windowAt(180, true);
+    for (let i = 0; i < 4; i++) assert.equal(windowAt(180), 30);
+    windowAt(180);
+    assert.equal(windowAt(180), 60);
+    windowAt(240);
+    assert.equal(windowAt(240), 30);
+    windowAt(60);
+    assert.equal(windowAt(60), 60);
+});
+
+test('leaving a high refresh page stops drawing and FFT, returning reads only one fresh sample', t => {
+    const f = renderer(t, [], true);
+    f.el.effectSel.value = 'waves';
+    f.status(true);
+    for (let i = 0; i < 180; i++) f.frame(100 + i * 1000 / 180);
+    const visibility = hidden => {
+        f.host.document.hidden = hidden;
+        f.host.document.dispatchEvent({type: 'visibilitychange'});
+    };
+    visibility(true);
+    assert.equal(f.frames.size + f.timers.size, 0);
+    assert.equal(f.el.canvas.width, 1);
+    f.frame(60000);
+    assert.equal(f.analyser.reads, 60);
+    visibility(false);
+    f.frame(60010);
+    assert.equal(f.analyser.reads, 61);
+    assert.equal(f.el.canvas.hidden, false);
+});
+
+test('reduced motion releases the active canvas and restoring it samples fresh audio', t => {
+    const f = renderer(t);
+    f.el.effectSel.value = 'waves';
+    f.status(true);
+    f.frame(100);
+    f.motion.dispatchEvent({ type: 'change', matches: true });
+    f.frame(110);
+    assert.equal(f.el.canvas.hidden, true);
+    assert.equal(f.el.canvas.width, 1);
+    assert.equal(f.analyser.reads, 1);
+    f.motion.dispatchEvent({ type: 'change', matches: false });
+    f.frame(115);
+    assert.equal(f.el.canvas.hidden, false);
+    assert.equal(f.el.canvas.width, f.host.innerWidth);
+    assert.equal(f.analyser.reads, 2);
+});
+
 for (const hz of [60, 120, 144, 180]) {
-    test(`paused snow keeps 60 draws per second without sampling audio at ${hz}Hz`, t => {
+    test(`paused snow follows ${hz}Hz without sampling audio`, t => {
         const f = renderer(t);
         f.el.effectSel.value = 'snow';
         f.status(true);
@@ -184,7 +251,7 @@ for (const hz of [60, 120, 144, 180]) {
         f.status(false);
         const start = f.host.__auroraPerf.canvasClearCount;
         for (let i = 1; i <= hz; i++) f.frame(100 + i * 1000 / hz);
-        assert.equal(f.host.__auroraPerf.canvasClearCount - start, 60);
+        assert.equal(f.host.__auroraPerf.canvasClearCount - start, hz);
         assert.equal(f.analyser.reads, 1);
         assert.equal(f.highlights.length, 0);
         f.status(true);
@@ -259,9 +326,11 @@ test('no lyrics and visual effects keep the existing basic cadence and idle beha
     f.frame(166);
     const draws = f.host.__auroraPerf.canvasClearCount;
     f.frame(172);
-    assert.equal(f.host.__auroraPerf.canvasClearCount, draws);
-    f.frame(183);
     assert.equal(f.host.__auroraPerf.canvasClearCount, draws + 1);
+    assert.equal(f.analyser.reads, 1);
+    f.frame(183);
+    assert.equal(f.host.__auroraPerf.canvasClearCount, draws + 2);
+    assert.equal(f.analyser.reads, 2);
     assert.equal(f.basic.length, 1, 'do not rewrite unchanged clock text');
     f.status(false); f.el.effectSel.value = 'none'; f.frame(200);
     assert.equal(f.frames.size, 0); assert.equal(f.timers.size, 0);

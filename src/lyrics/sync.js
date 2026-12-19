@@ -1,11 +1,11 @@
 import { readPreference, savePreference } from '../storage/preferences.js';
 import { analyzeLyrics } from './sync-audio.js';
 import { bindSyncInfo, bindSyncNotice } from './sync-notice.js';
+import { findSyncRecord, saveSyncRecord, validOffset as valid } from './sync-records.js';
 import { isCredit } from './timeline.js';
 
-const prefsKey = 'aurora.lyricSync', recordsKey = prefsKey + '.records';
+const prefsKey = 'aurora.lyricSync';
 const algorithm = 2;
-const valid = ms => Number.isInteger(ms) && Math.abs(ms) <= 30000;
 const direction = ms => ms < 0 ? '提前' : '延后';
 const amount = ms => (Math.abs(ms) / 1000).toFixed(2) + ' 秒';
 function read(key) {
@@ -26,21 +26,15 @@ export function createLyricSync(playback, source, refresh) {
     let notice, proposal = null, undoable = false;
     let sampled, scope, key, cues, record, job, message = '', finished = false;
     let draw = () => {}, writeTimer, holdTimer, generation = 0;
-    const records = () => {
-        const rows = read(recordsKey);
-        return Array.isArray(rows) ? rows.filter(r => r && valid(r.ms) && typeof r.key === 'string') : [];
-    };
     function cachedRecord() {
-        return records().find(r => r.key === key && (r.manual ||
-            detect && cues && (auto || r.ms === 0) && r.version === algorithm && r.scope === scope));
+        return findSyncRecord(key, detect && cues, auto, algorithm, scope);
     }
     function store() {
         clearTimeout(writeTimer);
         writeTimer = null;
         if (!key) return;
-        const rows = records().filter(r => r.key !== key);
-        if (record) rows.unshift(record.manual ? record : { ...record, scope });
-        if (!savePreference(recordsKey, JSON.stringify(rows.slice(0, 1000)))) message = '本次调整未能保存';
+        const entry = record && !record.manual ? { ...record, scope } : record;
+        if (!saveSyncRecord(key, entry)) message = '本次调整未能保存';
     }
     function stop() {
         job?.stop();

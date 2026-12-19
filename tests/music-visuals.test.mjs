@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMusicVisuals } from '../src/ui/music-visuals.js';
 import { DEFAULT_THEME_COLORS } from '../src/ui/theme.js';
+import { createVisualClock } from '../src/ui/visual-clock.js';
 
 function stage(mode, width = 390, rate = 48000) {
     const visuals = createMusicVisuals();
@@ -19,7 +20,8 @@ function stage(mode, width = 390, rate = 48000) {
     return (data, frames) => {
         for (let i = 0; i < frames; i++) {
             rects.length = lines.length = 0;
-            visuals.draw(ctx, mode, width, 1000, data, rate / (mode === 'bars' ? 2048 : 1024), DEFAULT_THEME_COLORS, time);
+            if (data) visuals.sample(mode, width, data, rate / (mode === 'bars' ? 2048 : 1024), time);
+            visuals.draw(ctx, width, 1000, !!data, DEFAULT_THEME_COLORS, time);
             time += 1000 / 60;
         }
         assert.equal(ctx.globalAlpha, 1);
@@ -102,5 +104,41 @@ test('only rising highs trigger shimmer, not sustained tones, startup or resume'
         draw(data.fill(0), 2);
         draw(null, 12);
         assert.ok(draw(data.fill(220, start), 1).lines[2] < .01);
+    }
+});
+
+test('extra display frames preserve all three ribbon amplitudes and the beat of the high ribbon', () => {
+    function pulse(hz, limit) {
+        const clock = createVisualClock(), visuals = createMusicVisuals();
+        const data = new Uint8Array(512), sum = [0, 0, 0], peaks = [];
+        let layer, extent, count = 0;
+        const ctx = {
+            globalAlpha: 1, createLinearGradient: () => ({addColorStop() {}}),
+            beginPath() { extent = 0; }, moveTo() {}, fill() {},
+            lineTo(x, y) { extent = Math.max(extent, Math.abs(y - 720)); },
+            stroke() { sum[layer++] += extent; }
+        };
+        for (let i = 0; i < 6 * hz; i++) {
+            const now = i * 1000 / hz;
+            if (clock.shouldSample(now)) {
+                data.fill(180, 1, 4);
+                data.fill(130, 5, 47);
+                data.fill(now % 500 < 100 ? 120 : 0, 47, 299);
+                visuals.sample('waves', 1440, data, 48000 / 1024, now);
+            }
+            if (!clock.shouldDraw(now, limit)) continue;
+            layer = 0;
+            visuals.draw(ctx, 1440, 1000, true, DEFAULT_THEME_COLORS, now);
+            count++;
+            const beat = Math.floor(now / 500);
+            if (!peaks[beat] || extent > peaks[beat].extent) peaks[beat] = {extent, now};
+        }
+        return { means: sum.map(s => s / count), peaks: peaks.slice(2) };
+    }
+    const base = pulse(60, 180);
+    for (const [hz, limit] of [[120, 120], [180, 180], [180, 120], [240, 180]]) {
+        const result = pulse(hz, limit);
+        result.means.forEach((mean, i) => assert.ok(Math.abs(mean / base.means[i] - 1) < .02, 'layer ' + i));
+        result.peaks.forEach((peak, i) => assert.ok(Math.abs(peak.now - base.peaks[i].now) <= 20, 'beat ' + i));
     }
 });

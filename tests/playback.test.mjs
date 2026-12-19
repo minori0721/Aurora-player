@@ -31,6 +31,7 @@ function fixture() {
     const queue = withBaseQueue({ playlist: [{ name: 'first' }, { name: 'second' }], curIdx: 0, playMode: 0, playlistPendingAdvance: false, handleNext() {} });
     const loop = { loopState: { active: false } };
     const player = createPlayback({
+        prefetch: { syncBackgroundPrefetch() {} },
         dom: { el }, queue, loop, download: { setCurrentTrack() {} },
         analysis: { cancelPreviewTimer() {}, cancelLoopAnalysisRun() {} },
         controls: { cancelProgressDrag() {}, syncToolbarVisibility() {} }, lyrics: { cancelLocalLyricSession() {}, syncWordLyricPlayback() {} },
@@ -130,6 +131,56 @@ test('direct complete playback checks decoded memory before entering the browser
     await assert.rejects(player.decodePlaybackLoad(load, new ArrayBuffer(16), 1800), { code: 'AUDIO_BUDGET' });
     await assert.rejects(player.decodePlaybackLoad(load, new ArrayBuffer(16), 300, { flacInfo: { channels: 8 } }), { code: 'AUDIO_BUDGET' });
     assert.equal(audio.decodeCalls.length, 0);
+});
+
+test('only the latest complete track waits for the native decoder', async () => {
+    const { player, audio } = fixture();
+    const busy = Promise.withResolvers();
+    audio.decodeHook = () => busy.promise;
+    const start = data => player.decodePlaybackLoad(player.getPlaybackLoad(player.beginPlaybackAction()), data, 60);
+    const first = new ArrayBuffer(8), last = new ArrayBuffer(16);
+    const active = start(first);
+    const skipped = assert.rejects(start(new ArrayBuffer(12)), { stale: true });
+    const current = start(last);
+    await skipped;
+    assert.deepEqual(audio.decodeCalls, [first]);
+    busy.resolve(audio.decoded);
+    await active;
+    assert.equal(await current, audio.decoded);
+    assert.deepEqual(audio.decodeCalls, [first, last]);
+});
+
+test('failure frees the decoder but a paused waiting load still needs resume', async () => {
+    const { player, audio } = fixture();
+    const busy = Promise.withResolvers();
+    audio.decodeHook = () => busy.promise;
+    const active = player.decodePlaybackLoad(player.getPlaybackLoad(player.beginPlaybackAction()), new ArrayBuffer(8), 60);
+    const next = player.getPlaybackLoad(player.beginPlaybackAction());
+    const waiting = player.decodePlaybackLoad(next, new ArrayBuffer(16), 60);
+    player.requestPlaybackPause();
+    audio.decodeHook = null;
+    busy.reject(new Error('bad audio'));
+    await assert.rejects(active, /bad audio/);
+    await tick();
+    assert.equal(audio.decodeCalls.length, 1);
+    await player.requestPlaybackPlay();
+    assert.equal(await waiting, audio.decoded);
+    assert.equal(audio.decodeCalls.length, 2);
+});
+
+test('account cancellation releases a queued download without waiting for old decoding', async () => {
+    const { player, audio } = fixture();
+    const busy = Promise.withResolvers();
+    audio.decodeHook = () => busy.promise;
+    const active = player.decodePlaybackLoad(player.getPlaybackLoad(player.beginPlaybackAction()), new ArrayBuffer(8), 60);
+    const next = player.getPlaybackLoad(player.beginPlaybackAction());
+    const { signal } = player.beginLoadRequest();
+    const waiting = player.decodePlaybackLoad(next, new ArrayBuffer(16), 60, {}, { checkSource: () => signal.throwIfAborted() });
+    player.cancelAccountLoad();
+    await assert.rejects(waiting, { name: 'AbortError' });
+    busy.resolve(audio.decoded);
+    await active;
+    assert.equal(audio.decodeCalls.length, 1);
 });
 
 test('pause during loading retains download and compressed data until resume', async () => {

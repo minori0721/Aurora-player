@@ -1,6 +1,6 @@
 import { toHttps } from '../shared/text.js';
 import { checkAudioSize, completeAudioLimit } from './media.js';
-import { createAudioQualityProbe, describeAudioQualityFromBuffer, inferAudioTypeFromUrl, parseFlacStreamInfoFromBuffer } from './quality.js';
+import { createAudioQualityProbe, describeDecodedQuality, inferAudioTypeFromUrl, parseFlacStreamInfoFromBuffer } from './quality.js';
 import { readMp3StreamInfo } from './mp3.js';
 import { getNeteaseSongArtists } from '../lyrics/matching.js';
 
@@ -166,9 +166,11 @@ export function createOnlinePlayback({
             guard(generation);
             const probe = createAudioQualityProbe(ab, audioUrl, audioInfo || {});
             const duration = (promoting && playbackService.playbackState.duration) || durationOf(audioInfo);
-            const buffer = await playbackService.decodePlaybackLoad(load, ab, duration, probe, promoting);
+            const buffer = await playbackService.decodePlaybackLoad(load, ab, duration, probe, {
+                promoting, checkSource: () => guard(generation)
+            });
             guard(generation);
-            return { generation, buffer, quality: describeAudioQualityFromBuffer(ab, audioUrl, buffer, { ...audioInfo, _qualityProbe: probe }) };
+            return { generation, buffer, quality: describeDecodedQuality(probe, buffer, audioInfo) };
         }
 
         async function playComplete(input) {
@@ -267,7 +269,9 @@ export function createOnlinePlayback({
                 prewarmedMedia = consumed?.media || null;
                 if (consumed?.ab) {
                     if (preferStream) {
-                        await useStream({ ...consumed, candidates: consumed.candidates?.length ? consumed.candidates : [consumed.audioUrl] }, consumed.ab);
+                        const { ab, ...resolved } = consumed;
+                        if (!resolved.candidates?.length) resolved.candidates = [resolved.audioUrl];
+                        await useStream(resolved, ab);
                         return;
                     }
                     lyricsService.showLyricStatus('使用预加载音频...');

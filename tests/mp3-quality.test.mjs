@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mp3AudioOffset, parseMp3StreamInfo, readMp3StreamInfo } from '../src/audio/mp3.js';
-import { createAudioQualityProbe, describeAudioQualityFromBuffer, describeAudioQualityFromInfo } from '../src/audio/quality.js';
+import { createAudioQualityProbe, describeDecodedQuality, describeAudioQualityFromInfo } from '../src/audio/quality.js';
 import { mp3Fixture } from './helpers/mp3.mjs';
 
 test('MP3 Info headers describe actual 128, 192 and 320 kbps with or without ID3', () => {
@@ -10,7 +10,7 @@ test('MP3 Info headers describe actual 128, 192 and 320 kbps with or without ID3
         assert.deepEqual(info, { sampleRate: 44100, channels: 2, bitrateKbps: bitrate, mode: 'CBR', duration: 100 * 1152 / 44100 });
         assert.equal(describeAudioQualityFromInfo({ type: 'mp3' }, '', info).label, `MP3 ${bitrate}kbps`);
         const probe = createAudioQualityProbe(buffer, 'a.mp3');
-        assert.equal(describeAudioQualityFromBuffer(null, 'a.mp3', { duration: 1 }, { _qualityProbe: probe }).label, `MP3 ${bitrate}kbps`);
+        assert.equal(describeDecodedQuality(probe, { duration: 1 }).label, `MP3 ${bitrate}kbps`);
     }
 });
 

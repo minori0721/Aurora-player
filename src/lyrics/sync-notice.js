@@ -1,20 +1,26 @@
 export function bindSyncNotice(el, act) {
     const notice = el('notice'), action = el('notice-action');
-    let timer, remaining, started, hovered = false, focused = false;
+    const progress = el('notice-progress');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let timer, remaining, started, countdown, hovered = false, focused = false;
     function pause() {
         if (!timer) return;
         clearTimeout(timer);
+        countdown?.pause();
         timer = null;
         remaining -= performance.now() - started;
     }
     function hide() {
         pause();
+        countdown?.cancel();
+        countdown = null;
         notice.hidden = true;
         hovered = focused = false;
     }
     function resume() {
         if (timer || notice.hidden || hovered || focused) return;
         started = performance.now();
+        countdown?.play();
         timer = setTimeout(hide, remaining);
     }
     notice.onpointerenter = e => {
@@ -47,6 +53,11 @@ export function bindSyncNotice(el, act) {
             action.textContent = label;
             notice.hidden = false;
             remaining = duration;
+            countdown?.cancel();
+            countdown = reduced.matches ? null : progress.animate?.([
+                { transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }
+            ], duration);
+            if (hovered || focused) countdown?.pause();
             resume();
         }
     };

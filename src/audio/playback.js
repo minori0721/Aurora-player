@@ -12,6 +12,7 @@ export function createPlayback({
     download: downloadService,
     loop: loopService,
     lyrics: lyricsService,
+    prefetch: prefetchService,
     queue: queueService,
     render: renderService
 } = {}) {
@@ -123,10 +124,23 @@ export function createPlayback({
         }
     }
 
+    // Native decoding cannot be aborted. Only the latest action may wait behind it.
+    let decoding = false, resumeDecode = null;
+    function wakePendingDecode() {
+        resumeDecode?.();
+        resumeDecode = null;
+    }
+
     async function decodeCompleteData(data, duration, channels = 2) {
         checkAudioSize(data.byteLength);
         assertPcmBudget(duration, channels);
-        return actx.decodeAudioData(data);
+        decoding = true;
+        try {
+            return await actx.decodeAudioData(data);
+        } finally {
+            decoding = false;
+            wakePendingDecode();
+        }
     }
 
     function ensureCompleteAudio(reason = '精确播放') {
@@ -278,6 +292,7 @@ export function createPlayback({
         previewLoop = null;
         mediaSession.reset();
         releaseOnlineResource();
+        wakePendingDecode();
         const previousLoad = activePlaybackLoad;
         activePlaybackLoad = null;
         previousLoad?.resume?.();
@@ -339,7 +354,7 @@ export function createPlayback({
             && isPlaybackActionCurrent(load.token, load.track);
     }
 
-    async function decodePlaybackLoad(load, data, duration = 0, probe = {}, promoting = false) {
+    async function decodePlaybackLoad(load, data, duration = 0, probe = {}, { promoting = false, checkSource } = {}) {
         checkAudioSize(data.byteLength);
         const info = probe.flacInfo || probe.wavInfo || probe.mp3Info;
         duration = info?.duration || duration;
@@ -348,21 +363,21 @@ export function createPlayback({
             assertPlaybackActionCurrent(load.token, load.track);
             if (!duration) throw Object.assign(new Error('无法确认音频时长，请检查文件或使用流式播放'), { code: 'AUDIO_BUDGET' });
         }
-        const channels = info?.channels || 2;
-        if (promoting) {
+        for (;;) {
             assertPlaybackActionCurrent(load.token, load.track);
-            return decodeCompleteData(data, duration, channels);
+            checkSource?.();
+            if (!promoting && !isPlaybackLoadCurrent(load)) throw Object.assign(new Error('stale'), { stale: true });
+            if (!promoting && (!playbackWantsPlay || pendingTransportPlay)) {
+                load.phase = 'ready';
+                await new Promise(resolve => { load.resume = resolve; });
+                load.resume = null;
+            } else if (decoding) {
+                await new Promise(resolve => { resumeDecode = resolve; });
+            } else {
+                load.phase = 'decoding';
+                return decodeCompleteData(data, duration, info?.channels || 2);
+            }
         }
-        // Keep the compressed buffer in this task, not a second cache, while paused.
-        while (isPlaybackLoadCurrent(load) && (!playbackWantsPlay || pendingTransportPlay)) {
-            load.phase = 'ready';
-            await new Promise(resolve => { load.resume = resolve; });
-            load.resume = null;
-        }
-        assertPlaybackActionCurrent(load.token, load.track);
-        if (!isPlaybackLoadCurrent(load)) throw Object.assign(new Error('stale'), { stale: true });
-        load.phase = 'decoding';
-        return decodeCompleteData(data, duration, channels);
     }
 
     function finishPlaybackLoad(load, offset = 0) {
@@ -659,6 +674,7 @@ export function createPlayback({
         domService.el.loadTip.style.display = nextStatus === 'loading' ? 'block' : 'none';
         document.querySelector('.main-container')?.setAttribute('aria-busy', nextStatus === 'loading' ? 'true' : 'false');
         mediaSession.sync();
+        prefetchService.syncBackgroundPrefetch();
         updatePlayIcon();
         renderService.scheduleRender(true);
         lyricsService.syncWordLyricPlayback();
@@ -722,7 +738,6 @@ export function createPlayback({
         prepareStream,
         ensureCompleteAudio,
         activateCompleteAudio,
-        decodeCompleteData,
         assertPcmBudget,
         seekAudio,
         get gainNode() { return gainNode; },
@@ -738,6 +753,8 @@ export function createPlayback({
             if (!currentAbortController) return;
             currentAbortController.abort();
             currentAbortController = null;
+            activePlaybackLoad?.resume?.();
+            wakePendingDecode();
             if (playbackState.status === 'loading') setPlaybackStatus('paused');
         },
         beginLoadRequest() {
@@ -786,11 +803,13 @@ export function createPlayback({
                 modeSelect.addEventListener('change', () => {
                     playbackPreference = modeSelect.value === 'stream' ? 'stream' : 'complete';
                     savePreference('aurora_playback_mode', playbackPreference);
+                    prefetchService.syncBackgroundPrefetch();
                     debugService.log(`后续在线播放: ${playbackPreference === 'stream' ? '流式优先' : '完整加载'}`);
                 });
             }
             actx.addEventListener?.('statechange', () => {
                 mediaSession.sync();
+                prefetchService.syncBackgroundPrefetch();
                 lyricsService.syncWordLyricPlayback();
                 renderService.scheduleRender(true);
             });

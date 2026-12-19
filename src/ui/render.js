@@ -3,6 +3,7 @@ import { buildCoverTheme, DEFAULT_THEME_BASE, DEFAULT_THEME_COLORS } from './the
 import { coverThemeKey, createThemeCache } from './theme-cache.js';
 import { createThreadedBackground } from './background-thread.js';
 import { createMusicVisuals } from './music-visuals.js';
+import { createVisualClock } from './visual-clock.js';
 import { sampleSpatialCover, sameSpatialCover } from './background-field.js';
 
 export function createRender({
@@ -14,9 +15,8 @@ export function createRender({
 } = {}) {
     let particles = [];
     let lastSnowFrame = null;
-    let nextVisualAt = 0;
-    const VISUAL_INTERVAL_MS = 1000 / 60;
-    const VISUAL_WAKE_LEAD_MS = 5;
+    const visualClock = createVisualClock();
+    const compact = window.matchMedia('(max-width: 900px), (pointer: coarse)');
 
     const colorThief = new ColorThief();
 
@@ -28,7 +28,7 @@ export function createRender({
 
     function syncBackground() {
         background?.setState({ playing: playbackService.playbackState.isPlaying, hidden: document.hidden,
-            reduced: reducedMotionMedia.matches, width: window.innerWidth, height: window.innerHeight });
+            reduced, width: window.innerWidth, height: window.innerHeight });
     }
 
     const canvasCtx = domService.el.canvas.getContext('2d');
@@ -44,6 +44,7 @@ export function createRender({
     }
 
     const reducedMotionMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reduced = reducedMotionMedia.matches;
 
     const BASIC_RENDER_INTERVAL_MS = 66;
 
@@ -59,7 +60,7 @@ export function createRender({
 
     function visualEffectIsActive() {
         const effect = domService.el.effectSel.value;
-        return !document.hidden && !reducedMotionMedia.matches && effect !== 'none'
+        return !document.hidden && !reduced && effect !== 'none'
             && (playbackService.playbackState.isPlaying || effect === 'snow' || musicVisuals.active(effect));
     }
 
@@ -90,24 +91,22 @@ export function createRender({
     }
 
     function scheduleRender(force = false) {
-        syncBackground();
+        if (force) syncBackground();
         if (document.hidden) return;
         if (force) {
             syncVisualCanvasSize();
-            nextVisualAt = 0;
+            visualClock.reset();
             lastBasicRenderAt = 0;
             clearTimeout(renderTimerId); renderTimerId = 0;
         }
         if (renderFrameId || renderTimerId) return;
-        if (lastBasicRenderAt === 0) {
+        if (lastBasicRenderAt === 0 || visualEffectIsActive()) {
             renderFrameId = requestAnimationFrame(renderFrame);
             return;
         }
-        // Leave one high-refresh frame for rAF; an earlier lyric deadline wins.
         const now = performance.now();
-        const playbackDelay = playbackService.playbackState.isPlaying
+        const delay = playbackService.playbackState.isPlaying
             ? Math.min(nextLyricDelay(), lastBasicRenderAt + BASIC_RENDER_INTERVAL_MS - now) : Infinity;
-        const delay = Math.min(playbackDelay, visualEffectIsActive() ? nextVisualAt - now - VISUAL_WAKE_LEAD_MS : Infinity);
         if (delay === Infinity) return;
         if (delay <= 4) {
             renderFrameId = requestAnimationFrame(renderFrame);
@@ -134,13 +133,7 @@ export function createRender({
         } else if (playbackService.playbackState.isPlaying && nextLyricDelay() === 0) {
             lyricsService.refreshLyricHighlightAndCenter();
         }
-        // Advance the deadline, not the last frame time, to avoid drift on high-refresh screens.
-        if (!effectActive) nextVisualAt = 0;
-        else if (timestamp + 0.5 >= nextVisualAt) {
-            renderVisuals(timestamp);
-            nextVisualAt = (nextVisualAt && timestamp - nextVisualAt < VISUAL_INTERVAL_MS
-                ? nextVisualAt : timestamp) + VISUAL_INTERVAL_MS;
-        }
+        if (effectActive) renderVisuals(timestamp);
         if (!effectActive || domService.el.effectSel.value !== 'snow') lastSnowFrame = null;
         if (playbackService.playbackState.isPlaying || visualEffectIsActive()) scheduleRender();
         else if (effectActive) syncVisualCanvasSize();
@@ -213,18 +206,9 @@ export function createRender({
     function renderVisuals(timestamp) {
         const mode = domService.el.effectSel.value;
         const w = domService.el.canvas.width, h = domService.el.canvas.height;
-        if (mode === 'none' || reducedMotionMedia.matches || document.hidden) {
-            clearVisualCanvasOnce();
-            return;
-        }
-        canvasCtx.clearRect(0,0,w,h);
-        window.__auroraPerf.canvasClearCount++;
-        canvasNeedsClear = false;
-
-        // 复用 Uint8Array 减少垃圾回收压力
-        let data = null;
-        const analyser = playbackService.analyser;
-        if (playbackService.playbackState.isPlaying) {
+        const playing = playbackService.playbackState.isPlaying;
+        if (playing && visualClock.shouldSample(timestamp)) {
+            const analyser = playbackService.analyser;
             const fftSize = mode === 'bars' ? 2048 : mode === 'waves' ? 1024 : 512;
             if (analyser.fftSize !== fftSize) {
                 analyser.fftSize = fftSize;
@@ -234,8 +218,12 @@ export function createRender({
                 freqData = new Uint8Array(analyser.frequencyBinCount);
             }
             analyser.getByteFrequencyData(freqData);
-            data = freqData;
+            if (mode !== 'snow') musicVisuals.sample(mode, w, freqData, analyser.context.sampleRate / analyser.fftSize, timestamp);
         }
+        if (!visualClock.shouldDraw(timestamp, compact.matches ? 120 : 180)) return;
+        canvasCtx.clearRect(0,0,w,h);
+        window.__auroraPerf.canvasClearCount++;
+        canvasNeedsClear = false;
 
         if(mode==='snow') {
             const step = lastSnowFrame === null ? 1 : Math.min(4, (timestamp - lastSnowFrame) * 0.06);
@@ -246,7 +234,7 @@ export function createRender({
             while (particles.length < maxParticles) {
                 particles.push({ x: Math.random() * w, y: Math.random() * -h, r: Math.random() * 3 + 1, s: Math.random() * 2 + 0.5 });
             }
-            const bass = (data && data[10]) ? data[10] : 0;
+            const bass = playing ? freqData[10] : 0;
             canvasCtx.fillStyle = "rgba(255,255,255,0.9)";
             for (let i = 0; i < particles.length; i++) {
                 const p = particles[i];
@@ -267,8 +255,7 @@ export function createRender({
                 canvasCtx.fill();
             }
         } else {
-            musicVisuals.draw(canvasCtx, mode, w, h, data, analyser.context.sampleRate / analyser.fftSize,
-                (lastTheme || noCoverTheme).colors, timestamp);
+            musicVisuals.draw(canvasCtx, w, h, playing, (lastTheme || noCoverTheme).colors, timestamp);
         }
     }
 
@@ -291,15 +278,16 @@ export function createRender({
                 scheduleRender(true);
             });
 
-            reducedMotionMedia.addEventListener?.('change', () => {
+            reducedMotionMedia.addEventListener('change', event => {
+                reduced = event.matches;
                 musicVisuals.reset();
                 canvasNeedsClear = true;
                 scheduleRender(true);
             });
 
             document.addEventListener('visibilitychange', () => {
-                syncBackground();
                 if (document.hidden) {
+                    syncBackground();
                     musicVisuals.reset();
                     syncVisualCanvasSize();
                     lastSnowFrame = null;

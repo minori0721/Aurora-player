@@ -1,4 +1,5 @@
 import { createMediaTransport } from './media.js';
+import { createRequestPriority } from '../storage/cache.js';
 
 export function createPrefetch({
     auth: authService,
@@ -32,10 +33,49 @@ export function createPrefetch({
             token, attempted, queue: null, track: null, index: null, songId: 0,
             level: '', cookie: '', generation: -1, kind: 'none', status: 'idle',
             ready: false, loading: false, raw: null, meta: null, budget: null,
-            warm: null, urlWork: null, urlController: null, audioWork: null, audioController: null
+            warm: null, priority: null, urlWork: null, urlController: null, audioWork: null, audioController: null
         };
     }
     let task = emptyTask(0);
+    let hidden = false;
+    let backgroundTimer = null;
+
+    function syncVisibility() {
+        hidden = document.hidden;
+        syncBackgroundPrefetch();
+    }
+
+    // 后台没有渲染帧。按音频时钟安排一次唤醒，到点重读进度，沿用前台的预取任务。
+    function syncBackgroundPrefetch(waking = false) {
+        if (backgroundTimer !== null) {
+            clearTimeout(backgroundTimer);
+            backgroundTimer = null;
+        }
+        if (!hidden || task.attempted || task.ready || task.loading
+            || !playbackService.playbackState.isPlaying || !playbackService.audioContextRunning
+            || playbackService.playbackPreference !== 'complete' || playbackService.isStreaming
+            || !playbackService.audioBuffer || !queueService.currentTrack?.netease
+            || playbackService.getActiveCustomLoop()) return;
+
+        const index = getLikelyNextPlaylistIndex();
+        if (index === null || index === queueService.curIdx) return;
+        const next = queueService.playlist[index];
+        if (!next?.netease) return;
+        const remaining = playbackService.playbackState.duration - playbackService.getCurrentTime();
+        if (!(remaining > 0)) return;
+        const delay = remaining - getNeteasePrefetchTriggerSec(next);
+        if (waking && delay <= 0) {
+            onPlaybackProgress(remaining);
+            return;
+        }
+
+        const token = playbackService._currentPlayActionToken;
+        // 即使已在窗口内，也等本轮队列、账号或音质变更完成后再启动。
+        backgroundTimer = setTimeout(() => {
+            backgroundTimer = null;
+            if (playbackService._currentPlayActionToken === token) syncBackgroundPrefetch(true);
+        }, delay > 0 ? Math.ceil(delay * 1000) + 50 : 0);
+    }
 
     function warmNextStreamIfNeeded(remaining) {
         if (playbackService.playbackPreference !== 'stream' || remaining > 5 || remaining <= 0 || task.warm
@@ -219,7 +259,12 @@ export function createPrefetch({
         const index = task.index, track = queueRef[index];
         const level = authService.neteaseQuality, generation = authService.authGeneration;
         if (!isNextPreloadCompatible(queueRef, index, track) || task.songId !== Number(songId)) return null;
-        if (task.loading && task.audioWork) await transferService.awaitWithSignal(task.audioWork, signal);
+        // 正文任务已包含链接解析。只预热了链接时，正式播放直接接管同一解析。
+        const work = task.audioWork || task.urlWork;
+        if (work) {
+            task.priority.promote('interactive');
+            await transferService.awaitWithSignal(work, signal);
+        }
         if (signal?.aborted) throw signal.reason || transferService.createAbortError();
         if (!isNextPreloadSnapshotCurrent(token, queueRef, index, track, songId, level, generation)) return null;
         const raw = takeNextPreloadedRawData(task.index, track, songId, level);
@@ -260,6 +305,7 @@ export function createPrefetch({
         warm?.media.dispose();
         lyricsService.cancelLyricPrefetch();
         if (resetDetails) songDetailsService.cancelPrefetch();
+        if (resetAttempted) syncBackgroundPrefetch();
         if (!silent) debugService.log('已取消下一首预取');
     }
 
@@ -276,6 +322,7 @@ export function createPrefetch({
     }
 
     function retargetNextPreload() {
+        syncBackgroundPrefetch();
         if (task.kind === 'none') return;
         const index = queueService.indexOfTrack(task.track);
         if (task.queue !== queueService.playlist || index < 0) cancelNextPreload({ resetDetails: false });
@@ -328,6 +375,7 @@ export function createPrefetch({
             task.generation = generationSnapshot;
             task.kind = 'netease-url';
             task.status = 'url-loading';
+            task.priority = createRequestPriority('idle');
             task.budget = { urlRefreshUsed: false, stallRecoveryUsed: false };
             task.meta = null;
             const strategy = resolverService.getNeteaseMatchStrategy(levelSnapshot);
@@ -335,7 +383,7 @@ export function createPrefetch({
                 songId,
                 cookieSnapshot,
                 levelSnapshot,
-                { signal: controller.signal, useQueue: true, priority: 'idle' },
+                { signal: controller.signal, useQueue: true, priority: 'idle', requestPriority: task.priority },
                 30_000,
                 strategy
             );
@@ -351,6 +399,7 @@ export function createPrefetch({
                         matchSource: result.matchSource || ''
                     };
                     if (!task.loading) task.status = 'url-ready';
+                    syncBackgroundPrefetch();
                     const detail = result.usedMatch ? `（通过 match 接口${result.matchSource ? `/${result.matchSource}` : ''}）` : '';
                     debugService.log(`下一首音频链接已预热：${nextTrack.name}${detail}`, 'success');
                 } else {
@@ -398,6 +447,7 @@ export function createPrefetch({
                         signal,
                         useQueue: true,
                         priority: 'idle',
+                        requestPriority: snapshot.priority,
                         ...(budget.urlRefreshUsed ? { cacheScope: 'none', forceRefresh: true } : {})
                     },
                     30_000,
@@ -544,8 +594,10 @@ export function createPrefetch({
                 cookie: authService.neteaseCookie,
                 prewarmPromise: prewarmPromiseSnapshot,
                 prewarmedMeta: prewarmedMetaSnapshot,
+                priority: nextTrack.file ? null : task.priority || createRequestPriority('idle'),
                 recoveryBudget: task.budget || { urlRefreshUsed: false, stallRecoveryUsed: false }
             };
+            task.priority = snapshot.priority;
             task.budget = snapshot.recoveryBudget;
             task.audioController = controller;
             task.queue = queueRef;
@@ -607,10 +659,18 @@ export function createPrefetch({
     }
 
     return {
+        initialize() {
+            document.addEventListener('visibilitychange', syncVisibility);
+            syncVisibility();
+        },
+        syncBackgroundPrefetch,
         onPlaybackProgress,
         beginOnlineTrack,
         takeLocalPreload,
-        resetPrefetchAttempt() { task.attempted = false; },
+        resetPrefetchAttempt() {
+            task.attempted = false;
+            syncBackgroundPrefetch();
+        },
         keepOnlyNextTarget,
         resetNeteaseDetailPrefetchState,
         get nextSongRawData() { return task.raw; },

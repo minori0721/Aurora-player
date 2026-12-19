@@ -148,7 +148,7 @@ export function createResolver({
             const failureKey = `${accountKey}|${source || 'auto'}`;
             let previous = matchFailures.get(failureKey);
             if (previous?.until <= Date.now()) { matchFailures.delete(failureKey); previous = null; }
-            if (previous && (options.priority === 'idle' || previous.failure.kind === 'rate-limit')) {
+            if (previous && ((options.requestPriority?.value ?? options.priority) === 'idle' || previous.failure.kind === 'rate-limit')) {
                 failures.push({ ...previous.failure, coolingDown: true, retryAfterMs: Math.max(0, previous.until - Date.now()) });
                 continue;
             }
