@@ -1,3 +1,5 @@
+import { guardLyricWeights } from './weight.js';
+
 const MAX_TEXT = 768, MAX_GROUPS = 48, MAX_BLOCKS = 1024, MAX_CHARACTERS = 32000;
 const BATCH_SIZE = 16, CACHE_LIMIT = 128;
 const SPACE = /[ \t\u3000]/u;
@@ -109,7 +111,7 @@ export function timedPhraseCuts(text, ranges, lengths) {
     return cuts;
 }
 
-const STYLE_PROPERTIES = ['fontFamily', 'fontSize', 'fontStyle', 'fontStretch', 'fontVariant', 'fontFeatureSettings',
+const STYLE_PROPERTIES = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch', 'fontVariant', 'fontFeatureSettings',
     'fontVariationSettings', 'fontKerning', 'letterSpacing', 'wordSpacing', 'lineHeight', 'whiteSpace', 'textTransform',
     'textAlign', 'direction', 'boxSizing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
     'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle'];
@@ -179,11 +181,11 @@ export function createLyricWrapping(content, { environment = window, document: d
         element.replaceChildren(fragment);
     }
 
-    function probe(record, style, weight, host, plan = null) {
+    function probe(record, style, host, plan = null) {
         const node = record.element.cloneNode(true);
         for (const property of STYLE_PROPERTIES) node.style[property] = style[property];
         Object.assign(node.style, { width: style.width, maxWidth: 'none', minWidth: '0', height: 'auto', maxHeight: 'none',
-            position: 'relative', display: 'block', transform: 'none', fontWeight: weight });
+            position: 'relative', display: 'block', transform: 'none' });
         if (plan) paint(node, record, plan, true);
         host.appendChild(node);
         return node;
@@ -208,27 +210,35 @@ export function createLyricWrapping(content, { environment = window, document: d
     }
 
     function layout(anchor = null) {
-        if (!records.length || doc.hidden) return false;
-        const first = records[0].element, style = environment.getComputedStyle(first);
-        const key = [content.clientWidth, style.fontSize, style.fontFamily, style.letterSpacing, style.lineHeight].join('|');
-        if (key !== fingerprint) {
+        const variable = content.classList?.contains('lyric-variable');
+        if (doc.hidden || (!records.length && !variable)) return false;
+        const first = records[0]?.element || content.querySelector('.lyric-visual .lyric-original');
+        if (!first || !content.clientWidth) return false;
+        const style = environment.getComputedStyle(first);
+        const key = [variable, content.clientWidth, style.fontSize, style.fontFamily, style.letterSpacing, style.lineHeight].join('|');
+        const resized = key !== fingerprint;
+        if (resized) {
             fingerprint = key;
             records.forEach(restore);
             processed.clear(); cache.clear();
         }
+        const measureAll = variable && resized;
+        if (measureAll) content.classList.add('lyric-measuring');
         const index = nearestRecord(anchor);
         const targets = records.slice(Math.max(0, index - 4), Math.max(0, index - 4) + BATCH_SIZE)
             .filter(record => !processed.has(record) && record.element.isConnected);
-        if (!targets.length) return false;
+        const measureWeights = () => guardLyricWeights([...content.querySelectorAll('.lyric-visual .lyric-original')], environment);
         const jobs = targets.map(record => {
             const style = environment.getComputedStyle(record.element);
-            const weights = record.element.classList.contains('lyric-original') ? ['400', '800'] : [style.fontWeight];
-            const key = JSON.stringify([record.text, record.timed, style.width, weights, STYLE_PROPERTIES.map(property => style[property]),
+            const key = JSON.stringify([record.text, record.element.lang, record.timed, style.width, STYLE_PROPERTIES.map(property => style[property]),
                 record.children.map(node => [node.nodeType, node.nodeType === 1 ? node.className : '', node.textContent.length,
                     node.style?.font, node.style?.whiteSpace, node.style?.letterSpacing])]);
-            return { record, style, weights, key, before: record.element.offsetHeight };
+            return { record, style, key, before: record.element.offsetHeight };
         }).filter(job => parseFloat(job.style.width) > 0 && job.style.direction !== 'rtl');
-        if (!jobs.length) return false;
+        if (!jobs.length) {
+            if (measureAll) measureWeights();
+            return measureAll;
+        }
         const host = doc.createElement('div');
         host.className = 'lyric-wrap-probe';
         host.setAttribute('aria-hidden', 'true');
@@ -247,19 +257,19 @@ export function createLyricWrapping(content, { environment = window, document: d
         const measuredJobs = [...unique.values()];
         let changed = false;
         try {
-            for (const job of measuredJobs) job.baseline = job.weights.map(weight => probe(job.record, job.style, weight, fragment));
+            for (const job of measuredJobs) job.baseline = probe(job.record, job.style, fragment);
             if (measuredJobs.length) { host.appendChild(fragment); doc.body.appendChild(host); }
-            for (const job of measuredJobs) job.sizes = job.baseline.map(size);
+            for (const job of measuredJobs) job.height = job.baseline.getBoundingClientRect().height;
             // Single-line blocks stay untouched. Reads and writes are batched for the whole pass.
-            const multi = measuredJobs.filter(job => job.sizes.some(value => value.height > parseFloat(job.style.lineHeight) + 1));
+            const multi = measuredJobs.filter(job => job.height > parseFloat(job.style.lineHeight) + 1);
             for (const job of multi) job.trials = job.record.plans.map(plan => ({ plan,
-                nodes: job.weights.map(weight => probe(job.record, job.style, weight, fragment, plan)) }));
+                node: probe(job.record, job.style, fragment, plan) }));
             host.appendChild(fragment);
             for (const job of measuredJobs) {
-                const trial = job.trials?.find(trial => trial.nodes.every((node, index) => {
+                const trial = job.trials?.find(({ node }) => {
                     const measured = size(node);
-                    return !measured.overflow && measured.height <= job.sizes[index].height + .5;
-                }));
+                    return !measured.overflow && measured.height <= job.height + .5;
+                });
                 job.plan = trial?.plan || null;
                 cache.set(job.key, job.plan);
                 while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
@@ -276,7 +286,10 @@ export function createLyricWrapping(content, { environment = window, document: d
                 else changed = true;
             }
         } finally { host.remove(); }
-        return changed;
+        if (measureAll) measureWeights();
+        else if (variable && changed) guardLyricWeights(accepted.map(job => job.record.element)
+            .filter(element => element.classList.contains('lyric-original')), environment);
+        return changed || measureAll;
     }
 
     return { refresh, reset, layout, invalidate() { fingerprint = ''; } };

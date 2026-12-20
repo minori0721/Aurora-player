@@ -17,10 +17,10 @@ function stage(mode, width = 390, rate = 48000) {
         lineTo(x, y) { extent = Math.max(extent, Math.abs(y - 720)); },
         stroke() { lines.push(extent); }
     };
-    return (data, frames) => {
+    return (data, frames, volume = 1) => {
         for (let i = 0; i < frames; i++) {
             rects.length = lines.length = 0;
-            if (data) visuals.sample(mode, width, data, rate / (mode === 'bars' ? 2048 : 1024), time);
+            if (data) visuals.sample(mode, width, data, rate / (mode === 'bars' ? 2048 : 1024), time, volume);
             visuals.draw(ctx, width, 1000, !!data, DEFAULT_THEME_COLORS, time);
             time += 1000 / 60;
         }
@@ -44,6 +44,54 @@ test('the top of the displayed band reaches the last column and the cap outlasts
         const last = draw(null, 10).rects.at(-1);
         assert.ok(last.h === 2 && last.y > held.y);
         assert.equal(draw(null, 27).rects.length, 0);
+    }
+});
+
+test('a short spectrum pulse rises promptly and leaves room for the next beat', () => {
+    for (const width of [390, 1440]) {
+        const draw = stage('bars', width);
+        const data = new Uint8Array(1024);
+        draw(data, 30);
+        const first = draw(data.fill(255), 1).rects[0].h;
+        const peak = draw(data, 2).rects[0].h;
+        const tail = draw(data.fill(0), 6).rects[0].h;
+        assert.ok(first > 90 && first < 100);
+        assert.ok(peak > 165 && peak < 175);
+        assert.ok(tail > peak * .44 && tail < peak * .49);
+    }
+});
+
+test('half volume keeps about two thirds of a mid-height bar and full volume restores it', () => {
+    for (const width of [390, 1440]) {
+        const draw = stage('bars', width);
+        const data = new Uint8Array(1024);
+        const full = draw(data.fill(128), 60, 1).rects[0].h;
+        // Half gain lowers the analyser reading by 6 dB, about 22 byte steps.
+        const half = draw(data.fill(106), 60, .5).rects[0].h;
+        assert.ok(half / full > .65 && half / full < .70);
+        assert.equal(draw(data.fill(0), 120, 0).rects.length, 0);
+        assert.equal(draw(data.fill(128), 60, 1).rects[0].h, full);
+    }
+});
+
+test('quiet bars accent pulses, settle on sustained notes and keep their pause decay', () => {
+    for (const width of [390, 1440]) {
+        const draw = stage('bars', width);
+        const data = new Uint8Array(1024);
+        const volume = .1, scale = .65 + .35 * volume;
+        const low = draw(data.fill(40), 120, volume).rects[0].h;
+        const pulse = draw(data.fill(90), 3, volume).rects[0].h;
+        const settled = draw(data, 120, volume).rects[0].h;
+        assert.ok(Math.abs(low - 200 * scale * 40 / 255) < .05);
+        assert.ok(Math.abs(settled - 200 * scale * 90 / 255) < .05);
+        assert.ok(pulse - low > (settled - low) * 1.1);
+        const beat = draw(data.fill(150), 3, volume).rects[0].h;
+        const { rects } = draw(null, 6);
+        const tail = rects[0];
+        const cap = rects.find(rect => rect.x === tail.x && rect.h === 2);
+        assert.ok(Math.abs(tail.h / beat - Math.exp(-100 / 75)) < .001);
+        assert.ok(Math.abs(cap.y - (1000 - beat - 3)) < .01);
+        assert.equal(draw(null, 48).rects.length, 0);
     }
 });
 

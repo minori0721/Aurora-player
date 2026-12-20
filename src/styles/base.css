@@ -210,6 +210,20 @@ body {
 .lyrics-box::-webkit-scrollbar { display: none; }
 .lyrics-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 .lyrics-scroll { position: relative; display: flow-root; width: 100%; text-align: left; box-sizing: border-box; transition: none; }
+.lyrics-scroll {
+    --lyric-ja: "Noto Sans JP", "Hiragino Sans", Meiryo, "Yu Gothic", "Noto Sans CJK JP";
+    --lyric-zh: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "PingFang TC", "Microsoft JhengHei";
+    --lyric-ko: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR";
+}
+.lyric-original, .lyric-translation {
+    font-family: "Segoe UI", var(--lyric-zh), var(--lyric-ja), var(--lyric-ko), sans-serif;
+}
+.lyric-original[lang="ja"], .lyric-translation[lang="ja"] {
+    font-family: var(--lyric-ja), "Noto Sans SC", var(--lyric-zh), var(--lyric-ko), sans-serif;
+}
+.lyric-original[lang="ko"], .lyric-translation[lang="ko"] {
+    font-family: var(--lyric-ko), var(--lyric-zh), var(--lyric-ja), sans-serif;
+}
 .lyrics-scroll > .lyric-original, .lyrics-scroll > .lyric-translation { min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
 .lyrics-static .lyrics-box { mask-image: none; -webkit-mask-image: none; }
 .lyric-message {
@@ -221,8 +235,9 @@ body {
 .lyric-untimed > .lyric-original, .lyric-untimed > .lyric-translation { white-space: pre-wrap; }
 .lyric-untimed > .lyric-translation { margin-top: 12px; line-height: 1.6; }
 .lyric-line { position: relative; font-size: 1.1rem; color: var(--text-sub); margin: 10px 0; min-height: 36px; padding: 3px 0; box-sizing: border-box; overflow-wrap: anywhere; cursor: pointer; opacity: 0.6; transition: color 0.24s ease, opacity 0.24s ease, transform 0.32s cubic-bezier(.22, 1, .36, 1); line-height: 1.55; transform: translateZ(0) scale(1); transform-origin: left var(--lyric-anchor-y, 1em); }
-.lyric-line.active { color: var(--text-main); font-weight: 800; opacity: 1; transform: translateZ(0) scale(1.16); }
-.lyric-line[data-lyric-time] { min-width: 0; padding-inline: 2px; transform: none; }
+.lyric-line.active { color: var(--text-main); opacity: 1; transform: translateZ(0) scale(1.16); }
+.lyric-line[data-lyric-time] { min-width: 0; padding-inline: 2px; transform: none; transition: color 320ms ease, opacity 320ms ease; }
+.lyric-line.active[data-lyric-time] { transition-duration: 260ms; }
 .lyric-visual {
     position: relative; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
     font-size: calc(1.1rem * 1.16); transform: scale(0.8620689655);
@@ -231,9 +246,26 @@ body {
 }
 .lyric-line.active .lyric-visual { transform: scale(1); }
 .lyric-visual .lyric-original, .lyric-visual .lyric-translation { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.lyric-visual .lyric-original { font-weight: 400; }
+.lyric-visual .lyric-original { font-weight: 600; }
+.lyric-font-pending .lyric-visual { visibility: hidden; }
 .lyric-phrase { display: inline-block; max-width: 100%; vertical-align: baseline; white-space: pre-wrap; overflow-wrap: anywhere; }
-.lyric-line.active .lyric-visual .lyric-original { font-weight: 800; }
+.lyric-visual .lyric-original:not([lang="ja"], [lang="ko"]) {
+    font-family: var(--lyric-sc-face, "Noto Sans SC"), "Segoe UI", var(--lyric-zh), var(--lyric-ja), var(--lyric-ko), sans-serif;
+}
+.lyric-visual .lyric-original[lang="ja"] {
+    font-family: var(--lyric-jp-face, var(--lyric-ja)), var(--lyric-sc-face, "Noto Sans SC"), var(--lyric-zh), var(--lyric-ko), sans-serif;
+}
+.lyric-variable .lyric-visual .lyric-original:not(.lyric-steady, .lyric-weighing) {
+    font-weight: 400;
+}
+.lyric-variable .active .lyric-visual .lyric-original { font-weight: 600; }
+.lyric-variable:not(.lyric-measuring) .lyric-visual .lyric-original:not(.lyric-steady, .lyric-weighing) {
+    transition: font-weight 320ms var(--lyric-weight-out), color 320ms ease;
+}
+.lyric-variable:not(.lyric-measuring) .active .lyric-visual .lyric-original:not(.lyric-steady, .lyric-weighing) {
+    transition: font-weight 260ms var(--lyric-weight-in);
+}
+.lyric-variable .lyric-visual .lyric-original.lyric-thin { font-weight: 400; }
 .lyric-visual .lyric-translation {
     font-size: calc(0.9rem * 1.16); font-weight: 500;
     margin-top: var(--lyric-subtitle-gap);
@@ -260,16 +292,18 @@ body {
 
 /* ===== 逐字歌词 (YRC) 动画样式 ===== */
 /* Word spans share the audio clock while retaining progressive gradient fill. */
+.lyric-visual .yrc-line { color: var(--text-sub); transition: color 320ms ease; }
+.active .lyric-visual .yrc-line { color: var(--text-main); transition: none; }
 .yrc-char {
     display: inline-block;
     max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere;
-    background: linear-gradient(to right, var(--text-main) 50%, var(--text-sub) 50%);
+    background: linear-gradient(to right, currentColor 50%, var(--text-sub) 50%);
     background-size: 200% 100%;
     background-position: 100% 0;  /* 初始态：右半（灰色）在前 */
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
-    color: transparent;
+    color: inherit;
     /* Only the active row receives audio-clock-aligned Web Animations. */
 }
 /* 非激活行：字全部灰色，且不从上方继承 text-fill-color */

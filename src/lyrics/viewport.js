@@ -1,6 +1,7 @@
 import { fmtTime } from '../shared/text.js';
 import { createLyricMotion, LYRIC_SCROLL_DURATION_MS, LYRIC_SCROLL_EASING } from './motion.js';
 import { createLyricWrapping } from './wrapping.js';
+import { createLyricFontLoader, weightTiming } from './weight.js';
 
 export const LYRIC_RESUME_DELAY_MS = 6000;
 const SCROLL_SETTLE_MS = 180;
@@ -23,9 +24,13 @@ export function createLyricViewport(viewport, { content, returnButton, timeHint,
     const height = () => viewport.clientHeight || viewport.offsetHeight || 1;
     const top = () => viewport.scrollTop || 0;
     const maxScroll = () => Math.max(0, (viewport.scrollHeight || 0) - height());
-    const scrollMotion = createLyricMotion(viewport, { environment, document: doc, isReduced: () => reduced.matches });
+    const scrollMotion = createLyricMotion(viewport, {
+        environment, document: doc, isReduced: () => reduced.matches, isMobile: () => !desktop.matches
+    });
     const layoutShifts = new Map();
     const wrapping = createLyricWrapping(content, { environment, document: doc });
+    const lyricFont = createLyricFontLoader(environment, doc);
+    let fontTimer = 0;
     let followPoint = height() / 2;
     const listen = (target, type, callback, options) => {
         target?.addEventListener?.(type, callback, options);
@@ -265,6 +270,7 @@ export function createLyricViewport(viewport, { content, returnButton, timeHint,
         wrapping.layout(lines[index >= 0 ? index : anticipated >= 0 ? anticipated : active]);
         // Read geometry together, then update only changed transform anchors.
         const next = lines.map(measureLine);
+        content.classList?.remove('lyric-measuring');
         if (pendingReflow && position) compensateReflow(geometry, next);
         pendingReflow = false;
         next.forEach(({ origin }, index) => {
@@ -291,6 +297,11 @@ export function createLyricViewport(viewport, { content, returnButton, timeHint,
     }
 
     function reset() {
+        environment.clearTimeout(fontTimer);
+        fontTimer = 0;
+        content.style.setProperty('--lyric-jp-face', '');
+        content.style.setProperty('--lyric-sc-face', '');
+        content.classList?.remove('lyric-variable', 'lyric-measuring', 'lyric-font-pending');
         wrapping.reset();
         generation++; clearResume(); clearSettle();
         cancelFollowing(); cancelLayoutShifts();
@@ -447,9 +458,52 @@ export function createLyricViewport(viewport, { content, returnButton, timeHint,
         }
     }
 
+    function applyFont({ jp, sc }) {
+        // Pin only faces ready at reveal. Native CSS stacks remain available
+        // independently of variable weight support.
+        if (jp?.family) content.style.setProperty('--lyric-jp-face', jp.family);
+        if (sc.family && (!jp || sc.mixed)) content.style.setProperty('--lyric-sc-face', sc.family);
+        if (!(jp || sc).family) return;
+        content.style.setProperty('--lyric-weight-in', weightTiming(260));
+        content.style.setProperty('--lyric-weight-out', weightTiming(320));
+        content.classList.add('lyric-variable', 'lyric-measuring');
+    }
+
+    function prepareFont(language) {
+        const font = lyricFont(language);
+        if (!font) return;
+        if (!font.ready) return applyFont(font);
+
+        // Only the first local lookup can delay the reveal. A late result
+        // stays cached for the next track, never changing visible line breaks.
+        const stamp = generation;
+        content.classList.add('lyric-font-pending');
+        const reveal = () => {
+            if (stamp !== generation || !fontTimer) return;
+            environment.clearTimeout(fontTimer);
+            fontTimer = 0;
+            content.classList.remove('lyric-font-pending');
+            if (!font.jp?.family && !font.sc.family) return;
+            applyFont(font);
+            wrapping.invalidate();
+            if (!doc.hidden) relayout();
+        };
+        fontTimer = environment.setTimeout(reveal, 120);
+        font.ready.then(reveal);
+    }
+
+    function setLines(next, language) {
+        reset();
+        lines = [...next];
+        shell.classList?.toggle('lyrics-static', !lines.length);
+        if (lines.length) prepareFont(language);
+        wrapping.refresh(lines);
+        relayout();
+    }
+
     return {
         reset, relayout(smooth = false) { refreshWrapping = true; relayout(smooth); }, syncPlayback, returnToCurrent,
-        setLines(next) { reset(); lines = [...next]; shell.classList?.toggle('lyrics-static', !lines.length); wrapping.refresh(lines); relayout(); },
+        setLines,
         anticipate(index) {
             if (disposed || selecting || returning || browsing || blocked() || reduced.matches || !isPlaying() || active < 0 || index !== active + 1
                 || !Number.isFinite(centers[index])) return false;

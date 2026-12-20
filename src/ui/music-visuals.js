@@ -27,6 +27,7 @@ function updateRibbons(bands, data, previous, binHz, dt) {
 
 function spectrum(count, bins, binHz) {
     const levels = new Float32Array(count);
+    const baseline = new Float32Array(count);
     const peaks = new Float32Array(count);
     const ages = new Float32Array(count);
     const positions = [0, .1, .25, .5, .75, .9, 1];
@@ -38,13 +39,13 @@ function spectrum(count, bins, binHz) {
         const hz = frequencies[k - 1] * (frequencies[k] / frequencies[k - 1]) ** t;
         return Math.min(bins, hz / binHz);
     });
-    // AnalyserNode maps its default -100 to -30 dB range to bytes.
+    // The analyser maps a 70 dB span to bytes.
     const boost = Float32Array.from({ length: count }, (_, i) => {
         const hz = Math.sqrt(edges[i] * edges[i + 1]) * binHz;
         const octave = Math.log2(hz / 1000);
         return Math.max(0, octave + 1, 2 * octave) * 255 / 70;
     });
-    return { count, bins, binHz, levels, peaks, ages, edges, boost, energy: new Float32Array(count) };
+    return { count, bins, binHz, levels, baseline, peaks, ages, edges, boost, energy: new Float32Array(count) };
 }
 
 function barEnergy(data, lo, hi, boost) {
@@ -60,13 +61,19 @@ function barEnergy(data, lo, hi, boost) {
 }
 
 function drawBars(ctx, w, h, playing, bars, dt, gain) {
-    const { count, levels, peaks, ages, energy } = bars;
+    const { count, levels, baseline, peaks, ages, energy, contrast } = bars;
     const pitch = w / count, width = Math.max(1, Math.floor(pitch * .76));
     const height = Math.min(200, h * .24);
+    // Track the startup fade directly, then expand movement around each bar's slow average.
+    const mix = gain < 1 ? 1 : 1 - Math.exp(-dt / .24);
+    const decay = playing ? 1 : Math.exp(-dt / .075);
     ctx.fillStyle = 'rgba(255,255,255,.30)';
     for (let i = 0; i < count; i++) {
-        const target = playing ? energy[i] * gain : 0;
-        const level = levels[i] = follow(levels[i], target, dt, .030, playing ? .160 : .075);
+        const envelope = playing ? follow(levels[i], energy[i] * gain, dt, .026, .130) : levels[i] * decay;
+        levels[i] = envelope;
+        if (playing) baseline[i] += (envelope - baseline[i]) * mix;
+        else baseline[i] *= decay;
+        const level = clamp(envelope + contrast * (envelope - baseline[i]));
         if (level >= peaks[i]) {
             peaks[i] = level;
             ages[i] = 0;
@@ -142,7 +149,7 @@ export function createMusicVisuals() {
         phases.fill(0);
         bands.fill(0);
     }
-    function sample(effect, w, data, binHz, now) {
+    function sample(effect, w, data, binHz, now, volume = 1) {
         if (mode !== effect) reset();
         mode = effect;
         if (mode === 'bars') {
@@ -150,8 +157,11 @@ export function createMusicVisuals() {
             if (count !== bars?.count || binHz !== bars.binHz || data.length !== bars.bins) {
                 bars = spectrum(count, data.length, binHz);
             }
+            // FFT values already reflect volume in dB. Add a mild linear response to the slider.
+            const scale = .65 + .35 * volume;
+            bars.contrast = .45 * (1 - volume);
             for (let i = 0; i < count; i++) {
-                bars.energy[i] = barEnergy(data, bars.edges[i], bars.edges[i + 1], bars.boost[i]);
+                bars.energy[i] = scale * barEnergy(data, bars.edges[i], bars.edges[i + 1], bars.boost[i]);
             }
             return;
         }

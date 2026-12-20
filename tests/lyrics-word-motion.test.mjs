@@ -10,7 +10,9 @@ function fixture(t) {
     doc.timeline = { get currentTime() { return clock.wall - clock.frameAge; } };
     let observe;
     const observed = new Set();
-    const environment = { performance: { now: () => clock.wall }, matchMedia: () => media, IntersectionObserver: class {
+    const timers = new Set();
+    const environment = { setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+        performance: { now: () => clock.wall }, matchMedia: () => media, IntersectionObserver: class {
         constructor(callback) { observe = callback; }
         observe(node) { observed.add(node); } unobserve(node) { observed.delete(node); } disconnect() { observed.clear(); }
     } };
@@ -32,9 +34,39 @@ function fixture(t) {
         getTime: () => clock.audio / 1000, isPlaying: () => clock.playing,
         isClockRunning: () => clock.running, getTransportVersion: () => clock.transport });
     t.after(() => motion.dispose());
-    return { motion, clock, doc, media, made, row, observed, intersection: (target, isIntersecting) => observe([{ target, isIntersecting }]),
+    return { motion, clock, doc, media, made, row, observed, timers, intersection: (target, isIntersecting) => observe([{ target, isIntersecting }]),
         advance(ms) { clock.wall += ms; if (clock.playing && clock.running) clock.audio += ms; } };
 }
+
+test('fade keeps the actual sung portion, then clears it without touching the new row', t => {
+    const f = fixture(t), first = f.row(), next = f.row(1.75);
+    f.motion.activate(first);
+    f.advance(500);
+    f.motion.activate(next, false, true);
+    assert.deepEqual(first.children.map(n => n.style.backgroundPosition), ['0.000% 0px', '50.000% 0px', '100.000% 0px']);
+    assert.equal(f.timers.size, 1);
+    for (const expire of f.timers) expire();
+    assert.ok(first.children.every(n => n.style.backgroundPosition === ''));
+    assert.equal(next.children[0].style.backgroundPosition, '100.000% 0px');
+});
+
+test('backward seek, hidden page, reduced motion and reset cancel pending fades', t => {
+    const f = fixture(t), a = f.row(), b = f.row(2);
+    f.motion.activate(a); f.motion.activate(b, false, true);
+    f.motion.activate(a, true);
+    assert.equal(f.timers.size, 0);
+    assert.equal(a.children[0].style.backgroundPosition, '50.000% 0px');
+    f.motion.activate(b, false, true);
+    f.doc.hidden = true; f.doc.dispatchEvent({ type: 'visibilitychange' });
+    assert.equal(f.timers.size, 0);
+    f.doc.hidden = false; f.media.matches = true;
+    f.motion.activate(a, false, true);
+    assert.equal(f.timers.size, 0);
+    f.media.matches = false;
+    f.motion.activate(b, false, true);
+    f.motion.reset();
+    assert.equal(f.timers.size, 0);
+});
 
 test('words start at the current audio phase immediately on one shared timeline without animation frames', t => {
     const f = fixture(t), line = f.row(); f.motion.activate(line);

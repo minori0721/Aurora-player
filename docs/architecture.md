@@ -22,6 +22,9 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/playlist/file-picker.js` | Android 标准文件选择、取消保护和兼容入口分流 |
 | `src/lyrics/` | LRC/YRC/JSON 解析、来源优先级、在线匹配和歌词显示 |
 | `src/lyrics/timeline.js` | 普通与逐字歌词对齐、片段组合及翻译/罗马音附着 |
+| `src/lyrics/language.js`、`weight.js` | 判断原词与翻译语言，检测本机字体的字重表现，保护长句换行 |
+| `src/lyrics/viewport.js`、`wrapping.js` | 应用本曲字体，测量分组折行，维护歌词跟随位置和手动浏览状态 |
+| `src/lyrics/motion.js`、`word-motion.js` | 同步换句滚动与缩放，按音频时钟更新逐字高亮 |
 | `src/lyrics/sync.js`、`sync-records.js`、`sync-notice.js` | 单曲偏移、检测偏好、校准记录分组与迁移、提示撤销 |
 | `src/lyrics/sync-audio.js`、`sync-range.js` | 选段、音频缓存复用、流式分段读取与随播采样 |
 | `src/lyrics/sync-worker.js`、`sync-confidence.js` | 音频特征提取、双段评分和建议分级 |

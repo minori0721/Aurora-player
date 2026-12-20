@@ -78,6 +78,89 @@ function fixture({ cover = null, desktop = true, reduced = true, withVisuals = f
         select(value) { selected = value; event(doc, 'selectionchange'); } };
 }
 
+function deferredFontFixture() {
+    const f = fixture();
+    const loads = new Map();
+    f.environment.CSS = { supports: () => true };
+    f.environment.FontFace = class {
+        constructor(name) { this.name = name; }
+        load() { return new Promise(resolve => loads.set(this.name, resolve)); }
+    };
+    f.doc.fonts = new Set();
+    f.doc.createElement = () => ({
+        getContext: () => ({
+            fillText() {},
+            getImageData(x, y, width, height) {
+                const data = new Uint8ClampedArray(width * height * 4);
+                for (let i = 0; i < height / 40; i++) data[i * width * 40 * 4 + 3] = 10 + i;
+                return { data };
+            }
+        })
+    });
+    return { ...f, async finish(region) {
+        loads.get('AuroraLyrics' + region)();
+        await new Promise(resolve => setImmediate(resolve));
+    } };
+}
+
+test('a late Japanese font cannot style the next track or clear its pending state', async () => {
+    const f = deferredFontFixture();
+    f.view.setLines(f.lines, 'ja');
+    f.view.setLines(f.lines, 'zh-CN');
+    await f.finish('JP');
+    assert.equal(f.content.classList.contains('lyric-font-pending'), true);
+    assert.equal(f.content.classList.contains('lyric-variable'), false);
+    await f.finish('SC');
+    assert.equal(f.content.style['--lyric-sc-face'], 'AuroraLyricsSC');
+    assert.equal(f.content.style['--lyric-jp-face'], '');
+    assert.equal(f.content.classList.contains('lyric-font-pending'), false);
+    f.view.setLines(f.lines, 'ja');
+    assert.equal(f.content.style['--lyric-jp-face'], 'AuroraLyricsJP');
+    assert.equal(f.content.style['--lyric-sc-face'], 'AuroraLyricsSC');
+    f.view.setLines([]);
+    assert.equal(f.content.classList.contains('lyric-variable'), false);
+    f.view.dispose();
+});
+
+test('font deadline keeps fallback layout for this song but reuses the result next time', async () => {
+    const f = deferredFontFixture();
+    f.view.setLines(f.lines, 'ja');
+    f.tick(120);
+    assert.equal(f.content.classList.contains('lyric-font-pending'), false);
+    const reads = f.geometryReads();
+    await f.finish('JP');
+    await f.finish('SC');
+    assert.equal(f.geometryReads(), reads);
+    assert.equal(f.content.classList.contains('lyric-variable'), false);
+    f.view.setLines(f.lines, 'ja');
+    assert.equal(f.content.classList.contains('lyric-variable'), true);
+    assert.equal(f.content.classList.contains('lyric-font-pending'), false);
+    f.view.dispose();
+});
+
+for (const first of ['JP', 'SC']) {
+    test(`Japanese lyrics keep the ready ${first} face at the shared deadline without late swaps`, async () => {
+        const f = deferredFontFixture();
+        f.view.setLines(f.lines, 'ja');
+        await f.finish(first);
+        f.tick(119);
+        assert.equal(f.content.classList.contains('lyric-font-pending'), true);
+        f.tick(1);
+        assert.equal(f.content.classList.contains('lyric-font-pending'), false);
+        assert.equal(f.content.classList.contains('lyric-variable'), first === 'JP');
+        const reads = f.geometryReads();
+        await f.finish(first === 'JP' ? 'SC' : 'JP');
+        assert.equal(f.geometryReads(), reads);
+        assert.equal(f.content.style['--lyric-jp-face'], first === 'JP' ? 'AuroraLyricsJP' : '');
+        assert.equal(f.content.style['--lyric-sc-face'], first === 'SC' ? 'AuroraLyricsSC' : '');
+        f.view.setLines(f.lines, 'ja');
+        assert.equal(f.content.style['--lyric-jp-face'], 'AuroraLyricsJP');
+        assert.equal(f.content.style['--lyric-sc-face'], 'AuroraLyricsSC');
+        assert.equal(f.content.classList.contains('lyric-variable'), true);
+        f.view.dispose();
+    });
+}
+
 test('lyrics follow only when the active line changes, with no persistent idle task', () => {
     const f = fixture(), count = f.moves.length;
     assert.equal(f.viewport.scrollTop, 142);

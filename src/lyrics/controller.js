@@ -2,6 +2,7 @@ import { readPreference, savePreference } from '../storage/preferences.js';
 import { escapeHtml } from '../shared/text.js';
 import { extractLyricsText, parseLyricsToArray, selectNeteaseLyricTracks } from './parser.js';
 import { buildLyricTimeline } from './timeline.js';
+import { lyricLanguages } from './language.js';
 import { chooseNeteaseSongMatch, extractNeteaseMatchSongs, getNeteaseSongArtists } from './matching.js';
 import { createLyricViewport } from './viewport.js';
 import { LYRIC_SCROLL_LEAD_MS } from './motion.js';
@@ -66,6 +67,7 @@ export function createLyrics({
         romanLyricsArr = [];
         lyricMetadataArr = [];
         lyricRows = [];
+        languages = null;
         instrumentalLyrics = false;
         lyricSource = '';
         _lastActiveLyric = null;
@@ -104,6 +106,7 @@ export function createLyrics({
     let lyricMetadataArr = [];
 
     let lyricRows = [];
+    let languages = null;
 
     let instrumentalLyrics = false;
     let lyricSource = '';
@@ -170,10 +173,7 @@ export function createLyrics({
                 lines.forEach((line, index) => {
                     const extra = lyricRows[index]?.[mode === 'both' ? 'translation' : 'roman'];
                     if (!extra) return;
-                    const text = document.createElement('div');
-                    text.className = 'lyric-translation';
-                    text.textContent = extra;
-                    (line.querySelector('.lyric-visual') || line).appendChild(text);
+                    appendSubtitle(line.querySelector('.lyric-visual') || line, mode, extra);
                 });
             }
             lyricViewport?.relayout();
@@ -198,6 +198,14 @@ export function createLyrics({
             if (tag.textContent !== text) tag.textContent = text;
             if (tag.title !== text) tag.title = text;
         }
+    }
+
+    function appendSubtitle(visual, mode, text) {
+        const subtitle = document.createElement('div');
+        subtitle.className = 'lyric-translation';
+        subtitle.lang = languages[mode];
+        subtitle.textContent = text;
+        visual.appendChild(subtitle);
     }
 
     // 渲染函数（在切换显示模式时复用）
@@ -237,12 +245,12 @@ export function createLyrics({
                 visual.className = 'lyric-visual';
                 container.appendChild(visual);
 
-                // === YRC 逐字渲染分支 ===
+                const odiv = document.createElement('div');
+                odiv.className = 'lyric-original';
+                odiv.lang = languages.original;
                 if (row.words?.length) {
                     container.classList.add('lyric-word');
-                    // 找到对应逐字数据：用 span 包裹每个字
-                    const odiv = document.createElement('div');
-                    odiv.className = 'lyric-original yrc-line';
+                    odiv.classList.add('yrc-line');
                     row.runs.forEach(run => {
                         if (run.text) odiv.appendChild(document.createTextNode(run.text));
                         for (const word of run.words || []) {
@@ -254,24 +262,15 @@ export function createLyrics({
                             odiv.appendChild(sp);
                         }
                     });
-                    visual.appendChild(odiv);
                 } else {
-                    // 无逐字数据：回退普通文字
-                    const odiv = document.createElement('div');
-                    odiv.className = 'lyric-original';
                     odiv.textContent = row.txt;
-                    visual.appendChild(odiv);
                 }
+                visual.appendChild(odiv);
 
                 // 原文保持同一节点，附属文本只在下面增减。
                 if (displayMode !== 'original') {
                     const subContent = displayMode === 'both' ? row.translation : row.roman;
-                    if (subContent) {
-                        const subDiv = document.createElement('div');
-                        subDiv.className = 'lyric-translation';
-                        subDiv.textContent = subContent;
-                        visual.appendChild(subDiv);
-                    }
+                    if (subContent) appendSubtitle(visual, displayMode, subContent);
                 }
 
                 frag.appendChild(container);
@@ -286,11 +285,12 @@ export function createLyrics({
             const mainText = origText || transText || romaText;
             const subText = displayMode === 'both' ? transText : displayMode === 'roma' ? romaText : '';
             if (mainText) {
-                domService.el.lyricBox.innerHTML = `<div class="lyric-untimed"><div class="lyric-original">${escapeHtml(mainText)}</div>${origText && subText ? `<div class="lyric-translation">${escapeHtml(subText)}</div>` : ''}</div>`;
+                const lang = origText ? languages.original : transText ? languages.both : languages.roma;
+                domService.el.lyricBox.innerHTML = `<div class="lyric-untimed"><div class="lyric-original" lang="${lang}">${escapeHtml(mainText)}</div>${origText && subText ? `<div class="lyric-translation" lang="${languages[displayMode]}">${escapeHtml(subText)}</div>` : ''}</div>`;
             } else renderLyricMessage('暂无歌词', metaText);
         }
 
-        lyricViewport?.setLines(hasSynced ? domService.el.lyricBox.querySelectorAll('[data-lyric-time]') : []);
+        lyricViewport?.setLines(hasSynced ? domService.el.lyricBox.querySelectorAll('[data-lyric-time]') : [], languages?.original);
 
         // 无论有没有歌词，都设置来源和音质标签（修复无歌词时不显示标签的bug）
         setArtistTag(lyricSource, metadataService.currentAudioQuality || '');
@@ -565,6 +565,7 @@ export function createLyrics({
 
     function commitPreparedLyrics(payload, source) {
         lyricRows = payload.rows;
+        languages = lyricLanguages(lyricRows.length ? lyricRows : payload.originalArr, payload.translatedArr);
         originalLyricsText = payload.original;
         translatedLyricsText = payload.translated;
         romanLyricsText = payload.roman;
@@ -637,6 +638,7 @@ export function createLyrics({
         const now = lyricTime();
         const continuous = !force && now >= lyricCursorTime && now - lyricCursorTime <= .25;
         if (force || !playbackService.playbackState?.isPlaying) scrollAheadIndex = -1;
+        const previous = activeLyricIndex;
         const idx = findActiveLyricIndex(now, force);
         const activeLine = domService.el.lyricBox.children[idx];
         if(!activeLine) return;
@@ -661,7 +663,7 @@ export function createLyrics({
         activeLine.setAttribute('aria-current', 'true');
         _lastActiveLyric = activeLine;
 
-        wordMotion?.activate(activeLine, force);
+        wordMotion?.activate(activeLine, force, continuous && idx === previous + 1);
         lyricViewport?.setActive(idx, force);
     }
 

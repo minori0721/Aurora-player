@@ -4,23 +4,29 @@ import fs from 'node:fs';
 import { createLyricMotion, LYRIC_REST_SCALE, LYRIC_SCROLL_DURATION_MS, LYRIC_SCROLL_EASING } from '../src/lyrics/motion.js';
 import { FakeElement } from './helpers/host.mjs';
 
-test('timed lyric transforms have one JS owner and only the active original is bold', () => {
+test('timed lyric transforms share the reflow curve and use stroke-free emphasis', () => {
     const css = fs.readFileSync(new URL('../src/styles/base.css', import.meta.url), 'utf8');
     const ruleFor = selector => css.match(new RegExp(`^${selector.replaceAll('.', '\\.')}\\s*\\{([^}]+)\\}`, 'm'))[1];
     assert.equal(LYRIC_SCROLL_DURATION_MS, 400);
     const points = [...LYRIC_SCROLL_EASING.matchAll(/[\d.]+/g)].map(value => Number(value[0]));
+    const f = fixture();
+    f.motion.moveTo(300, true);
     for (let i = 0; i <= 100; i++) {
         const t = i / 100, x = 3 * (1 - t) ** 2 * t * points[0] + 3 * (1 - t) * t ** 2 * points[2] + t ** 3;
         const y = 3 * (1 - t) ** 2 * t * points[1] + 3 * (1 - t) * t ** 2 * points[3] + t ** 3;
         assert.ok(Math.abs(x - t) < 1e-9);
-        assert.ok(Math.abs(y - (1 - (1 - t) ** 3)) < 1e-9);
+        if (i) f.advance(4);
+        assert.ok(Math.abs(y - f.viewport.scrollTop / 300) < 1e-9);
     }
     for (const selector of ['.lyric-visual', '.lyric-visual .lyric-translation']) {
         const rule = ruleFor(selector);
         assert.match(rule, /transition:\s*none\s*;/);
     }
-    assert.match(ruleFor('.lyric-visual .lyric-original'), /font-weight:\s*400/);
-    assert.match(ruleFor('.lyric-line.active .lyric-visual .lyric-original'), /font-weight:\s*800/);
+    assert.match(ruleFor('.lyric-visual .lyric-original'), /font-weight:\s*600/);
+    assert.doesNotMatch(css, /\.lyric-original[^{]*\{[^}]*text-stroke/);
+    assert.match(css, /font-weight 260ms var\(--lyric-weight-in\)/);
+    assert.match(css, /font-weight 320ms var\(--lyric-weight-out\)/);
+    assert.match(ruleFor('.yrc-char'), /currentColor 50%/);
     assert.doesNotMatch(ruleFor('.lyric-line'), /transition:[^;]*(?:font|all)/);
     const subtitle = ruleFor('.lyric-visual .lyric-translation');
     assert.match(subtitle, /font-weight:\s*500/);
@@ -39,7 +45,7 @@ test('subtitle gap stays within 0.02px throughout zoom without animating layout 
     assert.match(css, /\.lyric-line\.active \.lyric-visual \.lyric-translation\s*\{\s*transform: translateY\(0\)/);
 });
 
-function fixture() {
+function fixture(isMobile = () => false) {
     let time = 0, sequence = 0, reduced = false;
     const frames = new Map(), writes = [], doc = { hidden: false };
     const viewport = { clientHeight: 180, scrollHeight: 1800, scrollTop: 0,
@@ -49,7 +55,7 @@ function fixture() {
         requestAnimationFrame(callback) { const id = ++sequence; frames.set(id, callback); return id; },
         cancelAnimationFrame(id) { frames.delete(id); }
     };
-    const motion = createLyricMotion(viewport, { document: doc, isReduced: () => reduced, environment });
+    const motion = createLyricMotion(viewport, { document: doc, isReduced: () => reduced, isMobile, environment });
     const advance = ms => { time += ms; for (const [id, callback] of [...frames]) { frames.delete(id); callback(time); } };
     return { motion, viewport, frames, writes, doc, environment, advance, setReduced(value) { reduced = value; } };
 }
@@ -58,9 +64,9 @@ test('scroll duration is 400ms; following eases out and stops requesting frames 
     assert.equal(LYRIC_SCROLL_DURATION_MS, 400);
     const f = fixture(); f.motion.moveTo(300, true);
     assert.equal(f.writes.length, 0); assert.equal(f.frames.size, 1);
-    f.advance(100); assert.ok(f.viewport.scrollTop > 150 && f.viewport.scrollTop < 300);
-    f.advance(299); assert.equal(f.viewport.scrollTop, 300); assert.equal(f.frames.size, 0);
-    f.advance(1); assert.equal(f.viewport.scrollTop, 300); assert.equal(f.frames.size, 0);
+    f.advance(100); assert.ok(Math.abs(f.viewport.scrollTop - 97.5) < 1e-9);
+    f.advance(100); assert.ok(Math.abs(f.viewport.scrollTop - 195) < 1e-9);
+    f.advance(200); assert.equal(f.viewport.scrollTop, 300); assert.equal(f.frames.size, 0);
     const writes = f.writes.length; f.advance(2000); assert.equal(f.writes.length, writes);
 });
 
@@ -71,6 +77,50 @@ function line() {
     return { row, visual, subtitle };
 }
 const scaleOf = item => Number(item.visual.style.transform.match(/scale\(([^)]+)\)/)[1]);
+
+test('mobile scroll and zoom share a 90Hz ceiling while desktop paints every frame', () => {
+    for (const [hz, stride] of [[60, 1], [90, 1], [120, 2], [144, 2], [180, 2], [240, 3]]) {
+        for (const mobile of [true, false]) {
+            const f = fixture(() => mobile), item = line();
+            f.motion.setActive(item.row, { endAt: f.motion.moveTo(300, true) });
+            let previous = 0, count = 0, scale = LYRIC_REST_SCALE;
+            for (let frame = 1; frame <= hz * .3; frame++) {
+                const time = Math.round(frame * 10000 / hz) / 10;
+                f.advance(time - previous);
+                previous = time;
+                const painted = !mobile || (frame - 1) % stride === 0;
+                if (painted) count++;
+                assert.equal(f.writes.length, count, `${hz}Hz mobile=${mobile} frame ${frame}`);
+                assert.equal(scaleOf(item) !== scale, painted);
+                scale = scaleOf(item);
+            }
+            f.advance(400 - previous);
+            assert.equal(f.viewport.scrollTop, 300);
+            assert.equal(scaleOf(item), 1);
+            assert.equal(f.frames.size, 0);
+        }
+    }
+});
+
+test('layout changes, reduced motion and the final frame take effect inside a mobile frame interval', () => {
+    let mobile = true;
+    const f = fixture(() => mobile), item = line();
+    f.motion.setActive(item.row, { endAt: f.motion.moveTo(300, true) });
+    f.advance(100); f.advance(5);
+    assert.equal(f.writes.length, 1);
+    mobile = false;
+    f.advance(2);
+    assert.equal(f.writes.length, 2);
+    mobile = true;
+    f.advance(287); f.advance(6);
+    assert.equal(f.viewport.scrollTop, 300);
+    assert.equal(scaleOf(item), 1);
+    assert.equal(f.frames.size, 0);
+    f.motion.moveTo(0, true);
+    f.advance(20); f.setReduced(true); f.advance(3);
+    assert.equal(f.viewport.scrollTop, 0);
+    assert.equal(f.frames.size, 0);
+});
 
 test('15ms anticipation changes only scroll; zoom joins the same frame loop and deadline at the cue', () => {
     const f = fixture(), first = line(), second = line();

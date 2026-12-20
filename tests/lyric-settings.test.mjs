@@ -253,6 +253,37 @@ test('cloud setting never replaces embedded lyrics or clears already visible tex
 
 const instrumentalCredits = '{"c":[{"tx":"作曲: "},{"tx":"GTR7"}]}\n{"c":[{"tx":"编曲: "},{"tx":"GTR7"}]}';
 
+test('kana guides the whole original, including kanji, mixed Latin and timed words, never the translation', t => {
+    const f = fixture(t, 'both');
+    f.lyrics.parseAndRenderLyrics('[00:01]君の声\n[00:02]永遠\n[00:03]またね Goodbye', 'test',
+        '[00:01]你的声音\n[00:02]永远', '[00:01]kimi no koe', [
+            { t: 1, words: [{ txt: '君', start: 1000, dur: 250 }, { txt: 'の声', start: 1250, dur: 650 }] }
+        ]);
+    const originals = f.box.querySelectorAll('.lyric-original');
+    assert.deepEqual(originals.map(el => el.lang), ['ja', 'ja', 'ja']);
+    assert.equal(originals[0].querySelectorAll('.yrc-char').length, 2);
+    assert.equal(f.box.querySelector('.lyric-translation').lang, 'zh-CN');
+    f.lyrics.setLyricDisplayMode('roma');
+    assert.equal(f.box.querySelector('.lyric-translation').lang, 'ja-Latn');
+    assert.equal(f.box.querySelector('.lyric-original'), originals[0]);
+    f.lyrics.setLyricDisplayMode('both');
+    assert.equal(f.box.querySelector('.lyric-translation').lang, 'zh-CN');
+    f.lyrics.parseAndRenderLyrics('[00:01]风吹过\n[00:02]さようなら\n[00:03]再相见', 'test');
+    assert.deepEqual(f.box.querySelectorAll('.lyric-original').map(el => el.lang), ['zh-CN', 'zh-CN', 'zh-CN']);
+});
+
+test('untimed originals use their own language, independent of credits and subtitles', t => {
+    const f = fixture(t, 'both');
+    f.lyrics.parseAndRenderLyrics('作曲: 李白\n作词: 小王\n明日へ', 'test', '走向明天');
+    assert.match(f.box.innerHTML, /lyric-original" lang="ja"/);
+    assert.match(f.box.innerHTML, /lyric-translation" lang="zh-CN"/);
+    f.lyrics.parseAndRenderLyrics('I like your face', 'test', '君の顔が好き');
+    assert.match(f.box.innerHTML, /lyric-original" lang="en"/);
+    assert.match(f.box.innerHTML, /lyric-translation" lang="ja"/);
+    f.lyrics.parseAndRenderLyrics('너의 목소리', 'test');
+    assert.match(f.box.innerHTML, /lyric-original" lang="ko"/);
+});
+
 for (const marker of ['纯音乐，请欣赏', '  纯音乐, 请欣赏。  ', '[99:00.00]纯音乐，请欣赏']) {
     test(`instrumental marker uses a static status, not a timed or plain lyric: ${marker}`, t => {
         const f = fixture(t, 'roma');

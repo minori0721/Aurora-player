@@ -4,6 +4,20 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
     let cache = new WeakMap(), line = null, words = [], animations = [];
     let visible = true, mode = '', transport = -1, lastAudio = -Infinity, disposed = false;
     let supported = true;
+    const fading = new Map();
+    function clearFade(row) {
+        const entry = fading.get(row);
+        if (!entry) return;
+        environment.clearTimeout(entry.timer);
+        for (const word of entry.words) word.node.style.backgroundPosition = '';
+        fading.delete(row);
+    }
+    function clearFades() {
+        for (const row of fading.keys()) clearFade(row);
+    }
+    function progressAt(word, now) {
+        return word.duration > 0 ? (now - word.start) / word.duration : Number(now >= word.start);
+    }
     const write = (node, progress) => {
         const position = `${((1 - Math.max(0, Math.min(1, progress))) * 100).toFixed(3)}% 0px`;
         if (node.style.backgroundPosition !== position) node.style.backgroundPosition = position;
@@ -13,6 +27,7 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
         animations = [];
     }
     function reset() {
+        clearFades();
         cancelAnimations();
         if (line) observer?.unobserve(line);
         for (const word of words) word.node.style.backgroundPosition = '';
@@ -43,7 +58,7 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
         // One shared document-time anchor; no restart frames or per-word JS frame loop.
         for (const word of words) {
             const elapsed = now - word.start;
-            const progress = word.duration > 0 ? elapsed / word.duration : elapsed >= 0 ? 1 : 0;
+            const progress = progressAt(word, now);
             write(word.node, reduced.matches ? elapsed >= 0 ? 1 : 0 : progress);
             if (nextMode !== 'running' || elapsed >= word.duration || word.duration <= 0) continue;
             const delay = word.start - now;
@@ -65,11 +80,21 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
             visible = entry.isIntersecting; sync(true);
         }
     }, { root: viewport }) : null;
-    function activate(next, force = false) {
+    function activate(next, force = false, advancing = false) {
+        const fade = advancing && !force && !doc.hidden && !reduced.matches && isPlaying() && isClockRunning();
+        if (!fade) clearFades();
+        else clearFade(next);
         if (next !== line) {
             cancelAnimations();
             if (line) observer?.unobserve(line);
-            for (const word of words) word.node.style.backgroundPosition = '';
+            if (fade && words.length && visible) {
+                // Freeze the sung portion while the row's color fades back to the idle color.
+                const previous = line, now = getTime() * 1000;
+                for (const word of words) write(word.node, progressAt(word, now));
+                fading.set(previous, { words, timer: environment.setTimeout(() => clearFade(previous), 340) });
+            } else {
+                for (const word of words) word.node.style.backgroundPosition = '';
+            }
             line = next; words = []; visible = true; mode = '';
             if (line) {
                 words = cache.get(line);
@@ -88,7 +113,7 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
         }
         sync(force);
     }
-    const onVisibility = () => sync(true);
+    const onVisibility = () => { clearFades(); sync(true); };
     doc.addEventListener('visibilitychange', onVisibility);
     reduced.addEventListener?.('change', onVisibility);
     return {

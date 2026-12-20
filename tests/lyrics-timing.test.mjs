@@ -128,7 +128,7 @@ function renderer(t, cues = [.05, .4], mobile = false) {
             assert.equal(data.length, this.frequencyBinCount);
             this.reads++; data.fill(160);
         } };
-    const render = createRender({ dom: { el }, playback: { playbackState, getCurrentTime, analyser }, lyrics: lyricService,
+    const render = createRender({ dom: { el }, playback: { playbackState, getCurrentTime, analyser, gainNode: { gain: { value: 1 } } }, lyrics: lyricService,
         queue: { playlist: [] }, prefetch: { onPlaybackProgress() {} } });
     render.initialize();
     const frame = at => {
@@ -160,7 +160,7 @@ for (const [mode, hz, fps, mobile] of [
     });
 }
 
-test('switching effects restores FFT size and smoothing, including after a paused change', t => {
+test('switching effects restores FFT size, smoothing and dB range, including after a paused change', t => {
     const f = renderer(t);
     let now = 100;
     for (const mode of ['bars', 'snow', 'bars', 'waves', 'bars', 'waves', 'snow']) {
@@ -168,7 +168,10 @@ test('switching effects restores FFT size and smoothing, including after a pause
         f.el.effectSel.dispatchEvent({ type: 'change' });
         f.frame(now += 20);
         assert.equal(f.analyser.fftSize, { bars: 2048, waves: 1024, snow: 512 }[mode]);
-        assert.equal(f.analyser.smoothingTimeConstant, mode === 'waves' ? .35 : .8);
+        assert.equal(f.analyser.smoothingTimeConstant, { bars: .65, waves: .35, snow: .8 }[mode]);
+        const gain = 10 ** ((-30 - f.analyser.maxDecibels) / 20);
+        assert.ok(Math.abs(gain - (mode === 'bars' ? .6 : 1)) < 1e-6);
+        assert.equal(f.analyser.maxDecibels - f.analyser.minDecibels, 70);
     }
     assert.equal(f.analyser.reads, 7);
     f.el.effectSel.value = 'bars';
@@ -180,6 +183,8 @@ test('switching effects restores FFT size and smoothing, including after a pause
     assert.equal(f.analyser.reads, 8);
     f.status(true); f.frame(now += 20);
     assert.equal(f.analyser.fftSize, 512);
+    assert.equal(f.analyser.minDecibels, -100);
+    assert.equal(f.analyser.maxDecibels, -30);
     assert.equal(f.analyser.reads, 9);
 });
 

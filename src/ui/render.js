@@ -212,13 +212,20 @@ export function createRender({
             const fftSize = mode === 'bars' ? 2048 : mode === 'waves' ? 1024 : 512;
             if (analyser.fftSize !== fftSize) {
                 analyser.fftSize = fftSize;
-                analyser.smoothingTimeConstant = mode === 'waves' ? .35 : .8;
+                analyser.smoothingTimeConstant = mode === 'bars' ? .65 : mode === 'waves' ? .35 : .8;
+                // Match 60% playback gain before the analyser clips frequency values to bytes.
+                const headroom = mode === 'bars' ? -20 * Math.log10(.6) : 0;
+                analyser.minDecibels = -100 + headroom;
+                analyser.maxDecibels = -30 + headroom;
             }
             if (!freqData || freqData.length !== analyser.frequencyBinCount) {
                 freqData = new Uint8Array(analyser.frequencyBinCount);
             }
             analyser.getByteFrequencyData(freqData);
-            if (mode !== 'snow') musicVisuals.sample(mode, w, freqData, analyser.context.sampleRate / analyser.fftSize, timestamp);
+            if (mode !== 'snow') {
+                const volume = mode === 'bars' ? playbackService.gainNode.gain.value : 1;
+                musicVisuals.sample(mode, w, freqData, analyser.context.sampleRate / analyser.fftSize, timestamp, volume);
+            }
         }
         if (!visualClock.shouldDraw(timestamp, compact.matches ? 120 : 180)) return;
         canvasCtx.clearRect(0,0,w,h);

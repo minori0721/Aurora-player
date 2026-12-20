@@ -196,12 +196,12 @@ function host({ count = 1, timed = false, reject = '', unique = false, text: sup
         content.appendChild(element); return element;
     });
     const document = { body, hidden: false, createElement() { probes++; return new Node(); }, createTextNode: text => new Node(3, text), createDocumentFragment: () => new Node(11) };
-    const environment = { getComputedStyle: node => ({ width: '100px', lineHeight: '20px', fontSize: '20px', fontWeight: node.style.fontWeight || '800', direction: 'ltr' }) };
+    const environment = { getComputedStyle: node => ({ width: '100px', lineHeight: '20px', fontSize: '20px', fontWeight: node.style.fontWeight || '600', direction: 'ltr' }) };
     return { manager: createLyricWrapping(content, { environment, document }), elements, content, document, probes: () => probes };
 }
 
-test('layout rejects an extra line at either weight and any horizontal overflow', () => {
-    for (const reject of ['height', '400', '800', 'overflow']) {
+test('layout rejects an extra line at the rendered weight and any horizontal overflow', () => {
+    for (const reject of ['height', '600', 'overflow']) {
         const value = host({ reject }); value.manager.refresh();
         assert.equal(value.manager.layout(), false);
         assert.equal(value.content.querySelectorAll('.lyric-phrase').length, 0);
@@ -212,7 +212,7 @@ test('layout rejects an extra line at either weight and any horizontal overflow'
 test('NBSP layout retains character content and timed nodes, with the same height and overflow guards', () => {
     const text = 'Tie love\u00a0すべてが知りたいの 弱音だって聞かせて';
     const timed = ['Tie ', 'love\u00a0', 'すべてが知りたいの ', '弱音だって聞かせて'];
-    for (const reject of ['', 'height', '400', '800', 'overflow']) {
+    for (const reject of ['', 'height', '600', 'overflow']) {
         const value = host({ text, timed, reject }); value.manager.refresh();
         const original = [...value.elements[0].childNodes];
         assert.equal(value.manager.layout(), !reject);

@@ -1,6 +1,9 @@
 export const LYRIC_SCROLL_DURATION_MS = 400;
 export const LYRIC_SCROLL_LEAD_MS = 15;
-export const LYRIC_SCROLL_EASING = 'cubic-bezier(0.3333333333, 1, 0.6666666667, 1)';
+const MOBILE_FRAME_MS = 1000 / 90;
+// Linear Bezier time coordinates make the initial slope three times the first control point's y.
+const INITIAL_SLOPE = 1.2;
+export const LYRIC_SCROLL_EASING = `cubic-bezier(0.3333333333, ${INITIAL_SLOPE / 3}, 0.6666666667, 1)`;
 export const LYRIC_REST_SCALE = 1 / 1.16;
 
 function sample(state, time) {
@@ -12,8 +15,9 @@ function sample(state, time) {
     return { position: state.from + distance * progress, velocity: distance * speed / state.duration, done: t >= 1 };
 }
 
-export function createLyricMotion(viewport, { environment, document: doc, isReduced } = {}) {
+export function createLyricMotion(viewport, { environment, document: doc, isReduced, isMobile } = {}) {
     let motion = null, frame = 0, generation = 0, disposed = false, active = null;
+    let lastPaint = -Infinity;
     const records = new Map(), moving = new Map();
     const now = () => environment.performance.now();
     const write = value => {
@@ -26,7 +30,7 @@ export function createLyricMotion(viewport, { environment, document: doc, isRedu
     }
     function curve(from, to, started, end, velocity = null) {
         const duration = Math.max(1, end - started), distance = to - from;
-        const slope = velocity === null || Math.abs(distance) < 1e-12 ? 3
+        const slope = velocity === null || Math.abs(distance) < 1e-12 ? INITIAL_SLOPE
             : Math.max(0, Math.min(3, velocity * duration / distance));
         return { from, to, started, duration, slope };
     }
@@ -67,13 +71,23 @@ export function createLyricMotion(viewport, { environment, document: doc, isRedu
     }
     function step(timestamp) {
         if (doc.hidden) { cancel(true); return; }
+        const reduced = isReduced();
+        // Allow for rounded rAF timestamps and always paint the shared deadline.
+        if (!reduced && timestamp - lastPaint < MOBILE_FRAME_MS - .25 && isMobile()) {
+            const target = motion ?? moving.values().next().value;
+            if (target && timestamp < target.started + target.duration) {
+                schedule();
+                return;
+            }
+        }
+        lastPaint = timestamp;
         const samples = [...moving].map(([record, state]) => [record, state, sample(state, timestamp)]);
         const scroll = motion && sample(motion, timestamp);
         const ratio = Math.max(1, environment.devicePixelRatio || 1);
         const settled = (state, value, extent = 1) => Math.abs(state.to - value.position) * extent * ratio < .1
             && Math.abs(value.velocity) * (1000 / 60) * extent * ratio < .1;
         // Finish the shared group together once remaining motion is below a tenth of a device pixel.
-        const finish = isReduced() || (!scroll || settled(motion, scroll))
+        const finish = reduced || (!scroll || settled(motion, scroll))
             && samples.every(([record, state, value]) => settled(state, value, record.extent));
         if (scroll) {
             write(finish || scroll.done ? motion.to : scroll.position);
@@ -129,7 +143,7 @@ export function createLyricMotion(viewport, { environment, document: doc, isRedu
         }
     }
     function reset() {
-        stopFrame(); motion = null; active = null; moving.clear();
+        stopFrame(); motion = null; active = null; moving.clear(); lastPaint = -Infinity;
         for (const record of records.values()) {
             record.visual.style.transform = '';
             if (record.subtitle) record.subtitle.style.transform = '';
