@@ -97,7 +97,8 @@ export function normalizeEnvelope(data, rate, windowSeconds = 0.2) {
     return output;
 }
 export function spectrumFeatures(channels, rate) {
-    const size = 512, hop = 64, dimensions = 30;
+    const wide = rate >= 6000;
+    const size = wide ? 1024 : 512, hop = wide ? 128 : 64, dimensions = 30;
     const fft = new FFT(size), input = new Float64Array(size), spectrum = new Float64Array(size * 2);
     const power = new Float64Array(size / 2 + 1), window = Float64Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (size - 1)));
     const count = Math.max(1, Math.ceil(channels[0].length / hop));
@@ -106,7 +107,7 @@ export function spectrumFeatures(channels, rate) {
     const bandPower = new Float64Array(16), prevLogBand = new Float64Array(16), rawFlux = new Float64Array(count);
     for (let bin = 1; bin < power.length; bin++) {
         const frequency = bin * rate / size;
-        chroma[bin] = (Math.round(69 + 12 * Math.log2(frequency / 440)) % 12 + 12) % 12;
+        chroma[bin] = frequency >= 55 && frequency <= 2100 ? (Math.round(69 + 12 * Math.log2(frequency / 440)) % 12 + 12) % 12 : -1;
         band[bin] = clamp(Math.floor(Math.log2(Math.max(40, frequency) / 40) / Math.log2(rate / 80) * 16), 0, 15);
     }
     let peakDb = -Infinity, fluxSqSum = 0;
@@ -125,7 +126,7 @@ export function spectrumFeatures(channels, rate) {
         for (let bin = 1; bin < power.length; bin++) {
             const value = power[bin];
             energy += value;
-            features[offset + chroma[bin]] += value;
+            if (chroma[bin] >= 0) features[offset + chroma[bin]] += value;
             bandPower[band[bin]] += value;
         }
         let flux = 0;
@@ -158,7 +159,7 @@ export function spectrumFeatures(channels, rate) {
     for (let frame = 0; frame < count; frame++) {
         features[frame * dimensions + 29] = clamp(rawFlux[frame] / fluxScale, 0, 3);
     }
-    return { data: features, count, dimensions, hop, rate, peakDb, activeFloorDb: peakDb - 38 };
+    return { data: features, count, dimensions, hop, rate, peakDb, activeFloorDb: peakDb - 48 };
 }
 export function featureSimilarity(a, b, ia, ib) {
     if (!Number.isFinite(ia) || !Number.isFinite(ib)) return null;

@@ -2,7 +2,7 @@ import { analysisPoint, createLoopAnalysisInput, describeLoopAnalysisInput, LOOP
 import { clamp, decimate, normalizeEnvelope, correlationProfile, spectrumFeatures, framePairMetrics } from "./signal.js";
 const preparedCache = new WeakMap();
 const stateCache = new WeakMap();
-const SIM_BASELINE = 0.78;
+const SIM_BASELINE = 0.80;
 const MAX_GAP_SECONDS = 0.20;
 export function getLoopMatchModeLabel(mode) {
     return mode === "fast" ? "速度优先" : mode === "full" ? "准确优先" : "均衡推荐";
@@ -47,15 +47,37 @@ function prepare(buffer, timeA, timeB) {
         return { start, end, channels: channels.map((data) => data.subarray(offset, offset + end - start)) };
     };
     const wa = slice(timeA), wb = slice(timeB);
-    const factor = Math.max(1, Math.floor(sr / 4e3)), rate = sr / factor;
-    const lowA = active.map((c) => decimate(wa.channels[c], factor)), lowB = active.map((c) => decimate(wb.channels[c], factor));
-    const primaryIndex = active.indexOf(primary), baseLength = wb.start - wa.start;
+    const specFactor = Math.max(1, Math.ceil(sr / 8e3)), specRate = sr / specFactor;
+    const lowSub = Math.max(1, Math.floor(specRate / 3.5e3));
+    const factor = specFactor * lowSub, rate = sr / factor;
+    const specA = active.map((c) => decimate(wa.channels[c], specFactor));
+    const specB = active.map((c) => decimate(wb.channels[c], specFactor));
+    const lowA = lowSub === 1 ? specA : specA.map((d) => decimate(d, lowSub));
+    const lowB = lowSub === 1 ? specB : specB.map((d) => decimate(d, lowSub));
+    const featuresA = active.length ? spectrumFeatures(specA, specRate) : null;
+    const featuresB = active.length ? spectrumFeatures(specB, specRate) : null;
+    const baseLength = wb.start - wa.start;
     const minLength = Math.max(Math.round(0.25 * sr), Math.round((timeB - timeA - 4) * sr)), maxLength = Math.round((timeB - timeA + 4) * sr);
     let profile = null;
     if (active.length) {
-        const agcA = normalizeEnvelope(lowA[primaryIndex], rate);
-        const agcB = normalizeEnvelope(lowB[primaryIndex], rate);
-        profile = correlationProfile(agcA, agcB, (minLength - baseLength) / factor, (maxLength - baseLength) / factor, Math.ceil(rate * 0.12));
+        const minLag = (minLength - baseLength) / factor, maxLag = (maxLength - baseLength) / factor;
+        const minOverlap = Math.ceil(rate * 0.12);
+        let combinedScores = null, low = 0, scratchBytes = 0;
+        for (let ci = 0; ci < active.length; ci++) {
+            const agcA = normalizeEnvelope(lowA[ci], rate);
+            const agcB = normalizeEnvelope(lowB[ci], rate);
+            const p = correlationProfile(agcA, agcB, minLag, maxLag, minOverlap);
+            if (!combinedScores) {
+                combinedScores = p.scores;
+                low = p.low;
+            } else {
+                for (let i = 0; i < combinedScores.length; i++) {
+                    if (p.scores[i] < combinedScores[i]) combinedScores[i] = p.scores[i];
+                }
+            }
+            if (p.scratchBytes > scratchBytes) scratchBytes = p.scratchBytes;
+        }
+        profile = { low, scores: combinedScores, scratchBytes };
     }
     state = {
         key,
@@ -71,6 +93,8 @@ function prepare(buffer, timeA, timeB) {
         wb,
         factor,
         rate,
+        specFactor,
+        specRate,
         lowA,
         lowB,
         profile,
@@ -79,15 +103,13 @@ function prepare(buffer, timeA, timeB) {
         maxLength,
         roughA: Math.round(timeA * sr),
         roughB: Math.round(timeB * sr),
-        featuresA: null,
-        featuresB: null
+        featuresA,
+        featuresB
     };
     stateCache.set(input, state);
     return state;
 }
 function ensureFeatures(state) {
-    state.featuresA ||= spectrumFeatures(state.lowA, state.rate);
-    state.featuresB ||= spectrumFeatures(state.lowB, state.rate);
     return [state.featuresA, state.featuresB];
 }
 function lengthFactorForSpan(spanSec, coverageRatio) {
@@ -99,7 +121,7 @@ function lengthFactorForSpan(spanSec, coverageRatio) {
 }
 function analyzeDiagonal(state, lagFrames, { detailed = false, frameStep = 1 } = {}) {
     const a = state.featuresA, b = state.featuresB;
-    const hop = a.hop, hopSamples = state.factor * hop, hopSec = hopSamples / state.sr;
+    const hop = a.hop, hopSamples = state.specFactor * hop, hopSec = hopSamples / state.sr;
     const startFrame = Math.max(0, -lagFrames), endFrame = Math.min(a.count, b.count - lagFrames);
     const avail = endFrame - startFrame;
     if (avail <= 0) return null;
@@ -246,10 +268,10 @@ function candidatePeriods(state, mode) {
     }
 
     const [a] = ensureFeatures(state);
-    const hopSamples = factor * a.hop;
+    const hopSamples = state.specFactor * a.hop;
     const minLag = Math.ceil((state.minLength - baseLength) / hopSamples);
     const maxLag = Math.floor((state.maxLength - baseLength) / hopSamples);
-    const lagStride = mode === "fast" ? 3 : mode === "balanced" ? 2 : 1;
+    const lagStride = mode === "full" ? 1 : 2;
     const frameStep = mode === "fast" ? 2 : 1;
     const musicalRaw = [];
     for (let lag = minLag; lag <= maxLag; lag += lagStride) {
@@ -270,7 +292,7 @@ function candidatePeriods(state, mode) {
     const musicPool = [];
     for (const candidate of musicalRaw.slice(0, maxMusicKeep)) {
         const target = Math.round((candidate.length - baseLength) / factor - profile.low);
-        const radius = Math.ceil(state.rate * 0.025);
+        const radius = Math.ceil(state.rate * Math.max(0.025, lagStride * hopSamples / state.sr));
         let best = clamp(target, 0, profile.scores.length - 1);
         for (let i = Math.max(0, target - radius); i <= Math.min(profile.scores.length - 1, target + radius); i++) {
             if (profile.scores[i] > profile.scores[best]) best = i;
@@ -287,18 +309,18 @@ function candidatePeriods(state, mode) {
     };
     const maxLen = Math.max(musicPool.length, wavePool.length);
     for (let i = 0; i < maxLen && merged.length < limit; i++) {
-        if (i < musicPool.length) pushUnique(musicPool[i]);
-        if (merged.length < limit && i < wavePool.length) pushUnique(wavePool[i]);
+        if (i < wavePool.length) pushUnique(wavePool[i]);
+        if (merged.length < limit && i < musicPool.length) pushUnique(musicPool[i]);
     }
     return merged;
 }
 function selectRefinementBlocks(state, length, refFrom, refTo) {
     const avail = refTo - refFrom;
     if (avail < 32) return [];
-    const targetLen = Math.round(state.sr * 0.012);
-    const blockLen = clamp(targetLen, Math.min(64, Math.floor(avail / 2) || avail), Math.min(576, avail));
+    const targetLen = Math.round(state.sr * 0.020);
+    const blockLen = clamp(targetLen, Math.min(64, Math.floor(avail / 2) || avail), Math.min(1152, avail));
     if (blockLen < 16) return [];
-    const maxBlocks = 8;
+    const maxBlocks = 6;
     const count = avail < blockLen * 2 ? 1 : Math.min(maxBlocks, Math.max(2, Math.floor(avail / blockLen)));
     const x = state.wa.channels[state.primary], y = state.wb.channels[state.primary];
     const minEnergy = Math.max(state.channelVariance[state.primary] * Math.ceil(blockLen / 8) * 0.05, 1e-24);
@@ -349,7 +371,7 @@ function multiBlockCorrelation(state, length, blocks, channel) {
 }
 function refinePeriod(state, seed) {
     const [a] = ensureFeatures(state);
-    const hopSamples = state.factor * a.hop;
+    const hopSamples = state.specFactor * a.hop;
     const radius = state.factor * 3, center = Math.round(seed);
     const lagFrames = Math.round((center - state.baseLength) / hopSamples);
     const diag = analyzeDiagonal(state, lagFrames, { detailed: true });
@@ -360,9 +382,12 @@ function refinePeriod(state, seed) {
 
     let refFrom = fullFrom, refTo = fullTo;
     if (diag && diag.meanSim >= 0.80 && diag.spanSec >= 0.25) {
-        const margin = diag.spanSec > 0.6 ? Math.round(0.02 * state.sr) : 0;
-        const sFrom = Math.max(fullFrom, diag.spanSampleStart + margin);
-        const sTo = Math.min(fullTo, diag.spanSampleEnd - margin);
+        const baseMargin = diag.spanSec > 0.6 ? Math.round(0.02 * state.sr) : 0;
+        const edgeTrim = diag.spanSec > 0.9 ? Math.round(0.16 * state.sr) : baseMargin;
+        const mLeft = diag.spanStart > 0 ? edgeTrim : baseMargin;
+        const mRight = diag.spanEnd < diag.avail - 1 ? edgeTrim : baseMargin;
+        const sFrom = Math.max(fullFrom, diag.spanSampleStart + mLeft);
+        const sTo = Math.min(fullTo, diag.spanSampleEnd - mRight);
         if (sTo - sFrom >= Math.min(Math.round(0.25 * state.sr), fullTo - fullFrom)) {
             refFrom = sFrom;
             refTo = sTo;
@@ -418,7 +443,7 @@ function measureContext(state, period) {
     const start = Math.max(0, -lagInt);
     const end = Math.min(lenA, lenB - lagInt - (frac > 0 ? 1 : 0));
     const avail = end - start;
-    if (avail < 16) return { mean: 0, coverage: 0, coherentRun: 0, coherentMean: 0, edgeAnchored: false, leftAnchored: false, rightAnchored: false, fileEdgeAnchored: false, total: 0 };
+    if (avail < 16) return { mean: 0, coverage: 0, coherentRun: 0, coherentMean: 0, edgeAnchored: false, leftAnchored: false, rightAnchored: false, fileEdgeAnchored: false, total: 0, roughTotal: 0, roughDistSec: Infinity };
     let hop = Math.max(4, Math.round(0.02 * rate));
     let subCount = 4;
     if (avail < hop * subCount) {
@@ -499,7 +524,7 @@ function measureContext(state, period) {
     }
     while (bestStart <= bestEnd && blockCorrs[bestStart] < 0.32) bestStart++;
     while (bestEnd >= bestStart && blockCorrs[bestEnd] < 0.32) bestEnd--;
-    let coherentRun = 0, coherentMean = 0;
+    let coherentRun = 0, coherentMean = 0, roughDistSec = Infinity;
     let leftAnchored = false, rightAnchored = false, fileEdgeAnchored = false;
     if (bestEnd >= bestStart) {
         let cSum = 0;
@@ -514,23 +539,30 @@ function measureContext(state, period) {
         const runStartB = runStartA + period.length;
         const runEndA = wa.start + (start + bestEnd * hop + width) * factor;
         const runEndB = runEndA + period.length;
+        roughDistSec = state.roughA < runStartA
+            ? (runStartA - state.roughA) / state.sr
+            : state.roughA > runEndA
+                ? (state.roughA - runEndA) / state.sr
+                : 0;
         const eofMargin = Math.round(0.25 * state.sr);
         fileEdgeAnchored = runStartA <= eofMargin || runStartB <= eofMargin
             || runEndA >= layout.sourceLength - eofMargin || runEndB >= layout.sourceLength - eofMargin;
     }
+    const roughPeriod = state.roughB - state.roughA;
+    const roughTotal = Math.max(0, Math.min(wa.end, state.wb.end - roughPeriod) - Math.max(wa.start, state.wb.start - roughPeriod)) / state.sr;
     return {
         mean: sum / count, coverage: hits / count, coherentRun, coherentMean,
-        edgeAnchored: leftAnchored || rightAnchored, leftAnchored, rightAnchored, fileEdgeAnchored, total: avail / rate
+        edgeAnchored: leftAnchored || rightAnchored, leftAnchored, rightAnchored, fileEdgeAnchored, total: avail / rate, roughTotal, roughDistSec
     };
 }
 function isStructurallyWeak(spanSec, context) {
     const total = context.total || 0;
-    if (total <= 2.5) {
+    if (total <= 2.5 && (context.roughTotal ?? total) <= 2.5) {
         const required = total * 0.55;
         return spanSec < required || context.coherentRun < required || context.coherentMean < 0.35;
     }
     if (context.coverage >= 0.50) return spanSec < 1.40 || context.coherentRun < 1.30 || context.coherentMean < 0.35;
-    if (context.fileEdgeAnchored) return spanSec < 1.40 || context.coherentRun < 1.30 || context.coherentMean < 0.40;
+    if (context.fileEdgeAnchored && (context.roughDistSec ?? 0) <= 1.0) return spanSec < 1.40 || context.coherentRun < 1.30 || context.coherentMean < 0.40;
     return spanSec < 2.40 || context.coherentRun < 2.60 || context.coherentMean < 0.65;
 }
 function windowAvg(prefix, activePrefix, start, end) {
@@ -584,7 +616,7 @@ function phaseScore(state, a, period) {
         } else {
             sideMode = "none";
             music = 0;
-            boundaryPenalty = 1.5;
+            boundaryPenalty = 10;
         }
     }
 
@@ -638,7 +670,7 @@ function phaseScore(state, a, period) {
     }
 
     const absDb = Math.abs(loudnessDiffDb);
-    const loudnessPenalty = absDb <= 1.0 ? 0 : (absDb - 1.0) * 0.18 + Math.max(0, absDb - 3.0) * 0.15;
+    const loudnessPenalty = absDb <= 1.0 ? 0 : Math.min(6.0, (absDb - 1.0) * 0.18 + Math.max(0, absDb - 3.0) * 0.15);
     const distance = (Math.abs(a - state.roughA) + Math.abs(b - state.roughB)) / state.sr;
     return {
         a, b, risk, jump, shapeJump, music, loudnessDiffDb, sideMode,
@@ -658,12 +690,12 @@ function shouldExpandLeftShift(state, period) {
     }
     const r = Math.max(2, Math.round(0.5 / diag.hopSec));
     const gNow = windowAvg(diag.prefixGain, diag.prefixActive, idx - r, idx + r + 1);
-    if (gNow !== null && gNow <= -1.5) return true;
+    if (gNow === null || gNow <= -1.5) return true;
     return false;
 }
 function refinePhase(state, period) {
     const expandLeft = shouldExpandLeftShift(state, period);
-    const leftRadius = (expandLeft ? 3.6 : 2.5) * state.sr;
+    const leftRadius = (expandLeft ? 3.8 : 2.5) * state.sr;
     const rightRadius = 2.5 * state.sr;
     const low = Math.max(state.roughA - leftRadius, state.roughB - leftRadius - period.length, state.wa.start + 2, state.wb.start + 2 - period.length);
     const high = Math.min(state.roughA + rightRadius, state.roughB + rightRadius - period.length, state.wa.end - 3, state.wb.end - period.length);
@@ -703,14 +735,31 @@ export function findBestMatchByMode(buffer, timeA, timeB, mode = "balanced") {
     periods.sort((a, b) => b.rank - a.rank);
     // Keep the coherent-run correction in the rank used after splice selection too,
     // without letting full-window averages reward off-beat shifts that crop a tail.
-    const finalists = periods.slice(0, mode === "full" ? 8 : 6);
+    const finalistLimit = mode === "full" ? 8 : 6;
+    const finalists = periods.slice(0, finalistLimit);
+    const topMusic = periods
+        .filter((p) => p.worstNcc >= 0.20 && p.diag && p.diag.spanSec >= 0.25 && p.diag.meanSim >= 0.78)
+        .sort((a, b) => b.diag.musicScore - a.diag.musicScore)
+        .slice(0, 2);
+    for (const mp of topMusic) {
+        if (!finalists.includes(mp)) finalists.push(mp);
+    }
     let lead = null;
     for (const p of finalists) {
         p.context = measureContext(state, p);
-        const isExactRepeat = p.worstNcc >= 0.95 && (!p.diag || p.diag.meanSim >= 0.92);
+        const isExactRepeat = p.worstNcc >= 0.95 && p.context.coverage >= 0.85 && (!p.diag || p.diag.meanSim >= 0.92);
         if (!isExactRepeat) {
-            const support = (p.context.coverage >= 0.50 || p.context.fileEdgeAnchored) ? p.context.coherentMean : p.context.mean;
-            p.rank = p.rank * 0.7 + support * 0.3;
+            const runCov = p.context.total > 0 ? clamp(p.context.coherentRun / p.context.total, 0, 1) : 0;
+            const support = p.context.fileEdgeAnchored
+                ? p.context.coherentMean
+                : Math.max(p.context.mean, p.context.coherentMean * runCov);
+            const hasMus = !!(p.diag && p.diag.spanSec >= 0.25 && p.diag.meanSim >= 0.78 && p.diag.fluxCorr > 0.20);
+            const distSec = Math.abs(p.length - (state.roughB - state.roughA)) / state.sr;
+            const oneSidedEdge = p.context.fileEdgeAnchored && p.context.coverage < 0.80 && p.context.leftAnchored !== p.context.rightAnchored;
+            const distPenalty = distSec * (oneSidedEdge ? 0.03 : 2e-3);
+            p.rank = hasMus && p.worstNcc >= 0.20
+                ? support * 0.45 + p.diag.musicScore * 0.35 + p.worstNcc * 0.20 - distPenalty
+                : support * 0.60 + p.worstNcc * 0.40 - distPenalty;
         }
         if (isStructurallyWeak(p.diag?.spanSec || 0, p.context)) p.rank -= 0.15;
         if (!lead || p.rank > lead.rank) lead = p;
@@ -718,7 +767,10 @@ export function findBestMatchByMode(buffer, timeA, timeB, mode = "balanced") {
     for (const alt of finalists) {
         const gap = Math.abs(alt.length - lead.length) / state.sr;
         if (gap < 0.20 || gap > 1.80 || !alt.diag || !lead.diag) continue;
-        if (alt.worstNcc >= 0.25 && alt.diag.musicScore > lead.diag.musicScore + 0.12 && alt.diag.fluxCorr > lead.diag.fluxCorr + 0.15) {
+        const strongerMusic = alt.diag.musicScore > lead.diag.musicScore + 0.12
+            && (alt.diag.fluxCorr > lead.diag.fluxCorr + 0.15
+                || (alt.diag.meanSim > lead.diag.meanSim + 0.06 && alt.diag.fluxCorr > lead.diag.fluxCorr + 0.04));
+        if (alt.worstNcc >= 0.25 && strongerMusic) {
             alt.rank += 0.04;
         }
     }
@@ -734,7 +786,12 @@ export function findBestMatchByMode(buffer, timeA, timeB, mode = "balanced") {
     if (!best) return result(null, 0, "no-informative-match");
 
     // Similar nearby periods are ambiguous even when a sustained tone correlates perfectly.
-    const ambiguous = refined.some((p) => {
+    const trailingEdgeRival = best.context.coverage < 0.80 && !best.context.leftAnchored && best.context.rightAnchored && refined.some((p) => {
+        const gap = Math.abs(p.length - best.length);
+        return gap > state.sr * 0.02 && p.context.leftAnchored && !p.context.rightAnchored
+            && p.context.coherentMean >= 0.70 && p.rank >= best.rank - 0.10;
+    });
+    const ambiguous = trailingEdgeRival || refined.some((p) => {
         const gap = Math.abs(p.length - best.length);
         if (gap <= state.sr * 0.02 || Math.abs(best.worstNcc - p.worstNcc) >= 8e-3) return false;
         if (best.worstNcc >= 0.9) return gap < state.sr * 0.25;
@@ -749,7 +806,7 @@ export function findBestMatchByMode(buffer, timeA, timeB, mode = "balanced") {
         : best.worstNcc * 0.60 + best.context.mean * 0.40;
     const waveConf = 100 * clamp((wave - 0.1) / 0.8, 0, 1);
     let confidence = waveConf;
-    if (wave >= 0.25 && !shortFragment && (best.context.coverage >= 0.50 || (best.context.fileEdgeAnchored && best.context.coherentMean >= 0.55)) && (best.diag?.spanSec || 0) >= 1.4 && (best.diag?.fluxCorr || 0) >= 0.35 && best.music >= 0.88) {
+    if (wave >= 0.25 && !shortFragment && (best.context.coverage >= 0.50 || (best.context.fileEdgeAnchored && best.context.coherentMean >= 0.72)) && (best.diag?.spanSec || 0) >= 1.4 && (best.diag?.fluxCorr || 0) >= 0.35 && best.music >= 0.88) {
         confidence = Math.max(waveConf, Math.min(92, waveConf * 0.55 + best.music * 45));
     }
 

@@ -302,6 +302,44 @@ test('short boundary overlap (half-1 234 half-1, 0.5s) recovers exact period nea
     releaseAnalysisBuffer(source);
 });
 
+test('four-on-the-floor melodic loop avoids off-by-one/two-beat shifts with noisy transients', () => {
+    const rate = 44100;
+    const beatSec = 0.56;
+    const loopBeats = 22;
+    const loopSec = beatSec * loopBeats;
+    const totalSec = 26;
+    const total = Math.round(totalSec * rate);
+    const loopSamples = Math.round(loopSec * rate);
+    const melody = [261.63, 293.66, 329.63, 392.00, 349.23, 329.63, 293.66, 246.94, 220.00, 261.63, 329.63, 440.00, 392.00, 349.23, 329.63, 293.66, 261.63, 329.63, 392.00, 523.25, 440.00, 392.00];
+    let seed = 918273;
+    const rand = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return (seed / 4294967296) * 2 - 1;
+    };
+    const data = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+        const ti = (i % loopSamples) / rate;
+        const beatIdx = Math.floor(ti / beatSec) % melody.length;
+        const beatPos = ti % beatSec;
+        const kick = 0.42 * Math.sin(2 * Math.PI * (55 + 90 * Math.exp(-beatPos * 28)) * beatPos) * Math.exp(-beatPos * 14);
+        const freq = melody[beatIdx];
+        const synth = 0.22 * (Math.sin(2 * Math.PI * freq * ti) + 0.35 * Math.sin(4 * Math.PI * freq * ti)) * Math.exp(-beatPos * 2.5);
+        // Uncorrelated high-frequency/transient background mimicking MP3 encoding & percussion variance
+        const tex = 0.14 * rand();
+        data[i] = kick + synth + tex;
+    }
+    const source = audio([data, data.slice()], rate);
+    for (const mode of ['fast', 'balanced', 'full']) {
+        for (const [a, b] of [[6.0, 6.0 + loopSec - beatSec * 0.15], [6.0, 6.0 + loopSec - beatSec * 0.65], [6.0, 6.0 + loopSec - beatSec * 1.1]]) {
+            const result = findBestMatchByMode(source, a, b, mode);
+            assert.ok(result.confidence >= 30, `${mode} (${a},${b}): conf=${result.confidence}`);
+            const err = Math.abs(result.end - result.start - loopSec);
+            assert.ok(err <= 0.005, `${mode} (${a},${b}): period=${result.end - result.start} expected=${loopSec} err=${err}`);
+        }
+    }
+    releaseAnalysisBuffer(source);
+});
+
 test('alternating short matches (0.5s-0.7s per second) cannot bypass continuity via 50% coverage', () => {
     for (const { id, source, a, b } of phaseCases()) {
         const result = findBestMatchByMode(source, a, b);
@@ -309,6 +347,91 @@ test('alternating short matches (0.5s-0.7s per second) cannot bypass continuity 
         assert.ok(result.detail.contextSupport.coherentRun < 1.3, id + ': ' + JSON.stringify(result));
         releaseAnalysisBuffer(source);
     }
+});
+
+test('rough B at EOF silent fade-out shifts leftward into active audio and recovers exact period', () => {
+    const { data, loopSamples, sampleRate } = musicalBgm(4000, 12, 22);
+    const faded = data.slice();
+    const fadeStart = Math.round(18.5 * sampleRate);
+    const silenceStart = Math.round(20.5 * sampleRate);
+    for (let i = fadeStart; i < faded.length; i++) {
+        if (i >= silenceStart) faded[i] = 0;
+        else faded[i] *= Math.max(0, 1 - (i - fadeStart) / (silenceStart - fadeStart));
+    }
+    const source = audio([faded], sampleRate);
+    const result = findBestMatchByMode(source, 21.9 - loopSamples / sampleRate, faded.length / sampleRate, 'balanced');
+    assert.ok(result.confidence >= 30, `conf=${result.confidence} reason=${result.detail.reason} mus=${result.detail.musicSimilarity}`);
+    assert.ok(Math.abs(result.end - result.start - loopSamples / sampleRate) <= 0.005);
+    assert.ok(result.detail.musicSimilarity >= 0.72, `mus=${result.detail.musicSimilarity}`);
+    assert.ok(result.detail.leftShiftedSeconds >= 1.0, `leftShift=${result.detail.leftShiftedSeconds}`);
+    releaseAnalysisBuffer(source);
+});
+
+test('stereo-asymmetric arrangement locks onto the full melodic loop via all-channel coarse search', () => {
+    const rate = 8000, beatSec = 0.5, loopBeats = 16, loopSec = beatSec * loopBeats;
+    const total = Math.round(24 * rate), loopSamples = Math.round(loopSec * rate);
+    const melody = [261.63, 329.63, 392.00, 349.23, 293.66, 392.00, 440.00, 392.00, 523.25, 493.88, 440.00, 392.00, 349.23, 329.63, 293.66, 246.94];
+    const left = new Float32Array(total);
+    const right = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+        const t = i / rate, beatPos = t % beatSec;
+        // Left channel repeats every single beat (0.5s) identically
+        left[i] = 0.45 * Math.sin(2 * Math.PI * (60 + 80 * Math.exp(-beatPos * 30)) * beatPos) * Math.exp(-beatPos * 12);
+        // Right channel carries the unique 16-beat loop melody
+        const ti = (i % loopSamples) / rate;
+        const bIdx = Math.floor(ti / beatSec) % melody.length;
+        const freq = melody[bIdx];
+        right[i] = 0.25 * (Math.sin(2 * Math.PI * freq * ti) + 0.3 * Math.sin(4 * Math.PI * freq * ti)) * Math.exp(-beatPos * 2);
+    }
+    const source = audio([left, right], rate);
+    for (const mode of ['fast', 'balanced', 'full']) {
+        const result = findBestMatchByMode(source, 5.2, 5.2 + loopSec - 0.52, mode);
+        assert.ok(result.confidence >= 30, `${mode}: conf=${result.confidence}`);
+        assert.ok(Math.abs(result.end - result.start - loopSec) <= 0.005, `${mode}: period=${result.end - result.start} expected=${loopSec}`);
+    }
+    releaseAnalysisBuffer(source);
+});
+
+test('extreme period shift cannot hijack the short-boundary exemption', () => {
+    const rate = 44100;
+    const total = Math.round(19.0 * rate);
+    const data = noise(total, 0.25);
+    const segLen = Math.round(0.45 * rate);
+    const seg = noise(segLen, 0.35);
+    // Exact 0.45s boundary repeat at period 18.55s (total <= 2.5s), while rough points (1.4s, 17.0s)
+    // have roughPeriod=15.6s and roughTotal=3.4s > 2.5s (+2.95s shift inside the ±4s search window).
+    data.set(seg, 0);
+    data.set(seg, total - segLen);
+    const source = audio([data], rate);
+    const result = findBestMatchByMode(source, 1.4, 17.0, 'balanced');
+    assert.ok(result.confidence < 30, `expected rejection, got ${JSON.stringify(result)}`);
+    if (Math.abs((result.end - result.start) - 18.55) < 0.05) {
+        assert.ok(result.detail.contextSupport.total <= 2.5, `total=${result.detail.contextSupport.total}`);
+        assert.ok(result.detail.contextSupport.roughTotal > 2.5, `roughTotal=${result.detail.contextSupport.roughTotal}`);
+    }
+    releaseAnalysisBuffer(source);
+});
+
+test('incidental tail repeat after truncated prefix does not override the true loop with high confidence', () => {
+    const rate = 44100;
+    const period = Math.round(12.0 * rate);
+    const prefix = Math.round(1.5 * rate);
+    const tailLen = Math.round(2.0 * rate);
+    const shift = Math.round(0.333 * rate);
+    const base = noise(period + prefix + tailLen + Math.round(2 * rate), 0.25);
+    // Construct a truncated audio: [0 .. period + 1.5s] matches period exactly, then append a 2s tail
+    // that accidentally repeats a +333ms-shifted slice from A+[1.5s .. 3.5s].
+    const truncated = new Float32Array(period + prefix + tailLen);
+    truncated.set(base.subarray(0, period + prefix), 0);
+    truncated.set(base.subarray(prefix + shift, prefix + shift + tailLen), period + prefix);
+    // Ensure the true loop repeat [period .. period + 1.5s] equals [0 .. 1.5s]
+    truncated.set(base.subarray(0, prefix), period);
+    const source = audio([truncated], rate);
+    const result = findBestMatchByMode(source, 1.4, (period + prefix) / rate + 0.15, 'balanced');
+    const err = Math.abs(result.end - result.start - period / rate);
+    const isTrue = err <= 0.005 && result.end <= (period + prefix) / rate + 0.02;
+    assert.ok(isTrue || result.confidence < 30, `expected true prefix or rejection, got err=${err} conf=${result.confidence}`);
+    releaseAnalysisBuffer(source);
 });
 
 test('interior short match near start of file is translation-invariant to leading silence', () => {

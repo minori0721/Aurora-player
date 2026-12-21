@@ -126,11 +126,26 @@ test('spectrumFeatures exposes gain-invariant flux and active floor metadata', (
     const mono = spectrumFeatures([left], rate);
     const stereo = spectrumFeatures([left, left.map(v => -v)], rate);
     assert.equal(mono.dimensions, 30);
-    assert.ok(Number.isFinite(mono.peakDb) && mono.activeFloorDb === mono.peakDb - 38);
+    assert.ok(Number.isFinite(mono.peakDb) && mono.activeFloorDb === mono.peakDb - 48);
     const pair = framePairMetrics(mono, stereo, 20, 20);
     assert.ok(pair.sim > 0.99999);
     assert.ok(Math.abs(pair.gainDb - 10 * Math.log10(2)) < 0.001);
     const reused = { sim: 0, gainDb: 0, active: false };
     assert.equal(framePairMetrics(mono, stereo, 20, 20, reused), reused);
     assert.deepEqual(reused, pair);
+});
+
+test('spectrumFeatures widens FFT and hop at 8.82 kHz to separate tones above 2 kHz', () => {
+    const rate = 8820, n = rate;
+    const toneA = Float32Array.from({ length: n }, (_, i) => Math.sin(2 * Math.PI * 3000 * i / rate));
+    const toneB = Float32Array.from({ length: n }, (_, i) => Math.sin(2 * Math.PI * 3500 * i / rate));
+    const fa = spectrumFeatures([toneA], rate);
+    const fb = spectrumFeatures([toneB], rate);
+    assert.equal(fa.hop, 128);
+    assert.ok(Number.isFinite(fa.peakDb) && fa.activeFloorDb === fa.peakDb - 48);
+    let bandDot = 0;
+    const off = 30 * fa.dimensions;
+    for (let i = 12; i < 28; i++) bandDot += fa.data[off + i] * fb.data[off + i];
+    assert.ok(bandDot < 0.05, `expected orthogonal bands for 3kHz vs 3.5kHz, got ${bandDot}`);
+    assert.ok(featureSimilarity(fa, fa, 30, 30).similarity > 0.99);
 });
