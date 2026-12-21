@@ -1,0 +1,231 @@
+{
+  "suite": "loop-v1",
+  "node": "v24.22.2",
+  "platform": "win32",
+  "ffmpeg": "2025-12-04-git-d6458f6a8b-essentials_build-www.gyan.dev",
+  "corpus": "5126baef77297e38b29e5894b05d59935d7e50f82fc4301d602d81ae7a709681",
+  "groups": {
+    "control": {
+      "total": 3,
+      "accepted": 3,
+      "within1ms": 3,
+      "within5ms": 3,
+      "clean": 3,
+      "p50ms": 162.87,
+      "p95ms": 192.34,
+      "exceptions": {}
+    },
+    "phase": {
+      "total": 30,
+      "accepted": 0,
+      "within1ms": null,
+      "within5ms": null,
+      "clean": null,
+      "p50ms": 75.79,
+      "p95ms": 127.91,
+      "exceptions": {}
+    },
+    "gap": {
+      "total": 1,
+      "accepted": 0,
+      "within1ms": null,
+      "within5ms": null,
+      "clean": null,
+      "p50ms": 79.44,
+      "p95ms": 79.44,
+      "exceptions": {}
+    },
+    "translation": {
+      "total": 2,
+      "accepted": 0,
+      "within1ms": null,
+      "within5ms": null,
+      "clean": null,
+      "p50ms": 68.48,
+      "p95ms": 76.14,
+      "exceptions": {}
+    },
+    "random": {
+      "total": 200,
+      "accepted": 0,
+      "within1ms": null,
+      "within5ms": null,
+      "clean": null,
+      "p50ms": 60.86,
+      "p95ms": 76.07,
+      "exceptions": {}
+    },
+    "normal-fast": {
+      "total": 72,
+      "accepted": 72,
+      "within1ms": 69,
+      "within5ms": 72,
+      "clean": 72,
+      "p50ms": 76.51,
+      "p95ms": 104.08,
+      "exceptions": {}
+    },
+    "normal-balanced": {
+      "total": 72,
+      "accepted": 72,
+      "within1ms": 69,
+      "within5ms": 72,
+      "clean": 72,
+      "p50ms": 91.1,
+      "p95ms": 128.82,
+      "exceptions": {}
+    },
+    "normal-full": {
+      "total": 72,
+      "accepted": 72,
+      "within1ms": 69,
+      "within5ms": 72,
+      "clean": 72,
+      "p50ms": 112.92,
+      "p95ms": 165.2,
+      "exceptions": {}
+    },
+    "wide": {
+      "total": 24,
+      "accepted": 24,
+      "within1ms": 23,
+      "within5ms": 24,
+      "clean": 24,
+      "p50ms": 88.85,
+      "p95ms": 119.84,
+      "exceptions": {}
+    },
+    "beat": {
+      "total": 120,
+      "accepted": 119,
+      "within1ms": 114,
+      "within5ms": 119,
+      "clean": 119,
+      "p50ms": 90.07,
+      "p95ms": 132.13,
+      "exceptions": {
+        "24-750": "rejected"
+      }
+    },
+    "sweep": {
+      "total": 120,
+      "accepted": 111,
+      "within1ms": 107,
+      "within5ms": 111,
+      "clean": 111,
+      "p50ms": 90.79,
+      "p95ms": 127.14,
+      "exceptions": {
+        "03-30": "rejected",
+        "03-50": "rejected",
+        "03-70": "rejected",
+        "03-90": "rejected",
+        "04-90": "rejected",
+        "05-90": "rejected",
+        "06-90": "rejected",
+        "13-90": "rejected",
+        "21-90": "rejected"
+      }
+    },
+    "eof": {
+      "total": 24,
+      "accepted": 0,
+      "within1ms": 0,
+      "within5ms": 0,
+      "clean": 0,
+      "p50ms": 75.4,
+      "p95ms": 95.32,
+      "exceptions": {
+        "10": "rejected",
+        "11": "rejected",
+        "12": "rejected",
+        "13": "rejected",
+        "14": "rejected",
+        "15": "rejected",
+        "16": "rejected",
+        "17": "rejected",
+        "18": "rejected",
+        "19": "rejected",
+        "20": "rejected",
+        "21": "rejected",
+        "22": "rejected",
+        "23": "rejected",
+        "24": "rejected",
+        "01": "rejected",
+        "02": "rejected",
+        "03": "rejected",
+        "04": "rejected",
+        "05": "rejected",
+        "06": "rejected",
+        "07": "rejected",
+        "08": "rejected",
+        "09": "rejected"
+      }
+    },
+    "off9": {
+      "total": 24,
+      "accepted": 3,
+      "within1ms": null,
+      "within5ms": null,
+      "clean": null,
+      "p50ms": 86.05,
+      "p95ms": 116.6,
+      "exceptions": {
+        "12": "offered",
+        "15": "offered",
+        "07": "offered"
+      }
+    },
+    "fade": {
+      "total": 24,
+      "accepted": 23,
+      "within1ms": 22,
+      "within5ms": 23,
+      "clean": 23,
+      "p50ms": 94.13,
+      "p95ms": 125.78,
+      "exceptions": {
+        "24": "rejected"
+      }
+    },
+    "tail": {
+      "total": 24,
+      "accepted": 18,
+      "within1ms": 14,
+      "within5ms": 14,
+      "clean": 14,
+      "p50ms": 64.67,
+      "p95ms": 91.8,
+      "exceptions": {
+        "11": "into-tail",
+        "17": "rejected",
+        "19": "wrong",
+        "20": "wrong",
+        "21": "rejected",
+        "22": "rejected",
+        "23": "wrong",
+        "24": "rejected",
+        "02": "rejected",
+        "06": "rejected"
+      }
+    },
+    "edge": {
+      "total": 24,
+      "accepted": 23,
+      "within1ms": 17,
+      "within5ms": 17,
+      "clean": 17,
+      "p50ms": 50.09,
+      "p95ms": 68.38,
+      "exceptions": {
+        "13": "wrong",
+        "14": "wrong",
+        "17": "wrong",
+        "21": "wrong",
+        "24": "wrong",
+        "06": "wrong",
+        "07": "rejected"
+      }
+    }
+  }
+}

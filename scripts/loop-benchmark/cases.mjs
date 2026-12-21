@@ -1,7 +1,8 @@
 // Case IDs, input construction and scoring are part of the versioned benchmark.
-export const suite = 'loop-v1';
+export const suite = 'loop-v2';
 const rate = 44100;
 const modes = ['fast', 'balanced', 'full'];
+export const tailSpliceOffsets = [10.5, 12, 12.75, 14.5, 16, 16.75, 18, 19.25];
 
 function audio(channels, sampleRate = rate) {
     return { sampleRate, numberOfChannels: channels.length, duration: channels[0].length / sampleRate,
@@ -74,6 +75,15 @@ export function* syntheticCases() {
         yield { group: 'control', id: mode, source: stereo, a: 4.65, b: 4 + 2 * motif.length / rate - 0.47,
             mode, period: 2 * motif.length };
     }
+    const sr48 = 48000;
+    const next48 = random(173);
+    const motif48 = Float32Array.from({ length: 188503 }, () => (next48() * 2 - 1) * 0.25);
+    const left48 = Float32Array.from({ length: 20 * sr48 }, (_, i) => motif48[i % motif48.length]);
+    const stereo48 = audio([left48, left48.map(v => -v)], sr48);
+    for (const mode of modes) {
+        yield { group: 'control-48k', id: mode, source: stereo48, a: 4.65, b: 4 + 2 * motif48.length / sr48 - 0.47,
+            mode, period: 2 * motif48.length };
+    }
     yield* phaseCases();
     yield gapCase();
     yield* translationCases();
@@ -121,6 +131,18 @@ export function* trackCases(id, channels, sampleRate, start, end) {
     });
     yield { ...base, group: 'tail', source: audio(truncated, sampleRate), a: 1.4,
         b: split / sampleRate + 0.15, split };
+    for (const off of tailSpliceOffsets) {
+        const spliceStart = start + Math.round(off * sampleRate);
+        const spliceEnd = start + Math.round((off + 2) * sampleRate);
+        if (spliceEnd > channels[0].length) throw new Error(id + ': insufficient audio for tail-splice ' + off);
+        const spliced = channels.map(channel => {
+            const copy = channel.slice(start, start + split + 2 * sampleRate);
+            copy.set(channel.subarray(spliceStart, spliceEnd), split);
+            return copy;
+        });
+        yield { ...base, group: 'tail-splice', id: id + '-' + off, source: audio(spliced, sampleRate),
+            a: 1.4, b: split / sampleRate + 0.15, split };
+    }
     const edge = channels.map(channel => channel.subarray(start, end + Math.round(0.5 * sampleRate)));
     yield { ...base, group: 'edge', source: audio(edge, sampleRate), a: 0.22, b: period / sampleRate + 0.25 };
 }

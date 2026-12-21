@@ -1,20 +1,22 @@
 # 智能循环基准
 
-`loop-v1` 用同一组粗点和判分规则比较智能循环算法。输入生成器见 [cases.mjs](../scripts/loop-benchmark/cases.mjs)，判分器见 [report.mjs](../scripts/loop-benchmark/report.mjs)，仓库保留[首份参考结果](../scripts/loop-benchmark/baseline.json)。基准只调用分析函数，直接读取源码，无需先构建播放器。
+`loop-v2` 用同一组粗点和判分规则比较智能循环算法。输入生成器见 [cases.mjs](../scripts/loop-benchmark/cases.mjs)，判分器见 [report.mjs](../scripts/loop-benchmark/report.mjs)，仓库保留当前参考基线 [baseline.json](../scripts/loop-benchmark/baseline.json)、同套题库下的上一版对照 [baseline-v0.1.18.json](../scripts/loop-benchmark/baseline-v0.1.18.json)，以及历史 `loop-v1` 首份基线 [baseline-v1.json](../scripts/loop-benchmark/baseline-v1.json)。基准只调用分析函数，直接读取源码，无需先构建播放器。
 
 ## 运行
 
 ```sh
 npm run bench:loop
 npm run bench:loop -- --bgm "D:/path/to/cha"
+npm run bench:loop -- --bgm "D:/path/to/cha" --blind "work/blind-loop-candidates/candidates.json"
 ```
 
-第一条仅用 Node.js，执行 236 个确定性合成用例。第二条再跑 600 个实录用例，需要 PATH 中的 `ffmpeg`、`ffprobe`，以及本地的 `bgm_01.ogg` 至 `bgm_24.ogg` 和对应的 `bgm_01.ogg.sli` 至 `bgm_24.ogg.sli`。每首均为 44.1 kHz 双声道。曲目和路径保留在本机。
+第一条仅用 Node.js，执行 239 个确定性合成用例。第二条再跑 792 个实录用例（共 1031 例），需要 PATH 中的 `ffmpeg`、`ffprobe`，以及本地的 `bgm_01.ogg` 至 `bgm_24.ogg` 和对应的 `bgm_01.ogg.sli` 至 `bgm_24.ogg.sli`。每首均为 44.1 kHz 双声道。可选的 `--blind` 使用本地筛选出的陌生 MP3 候选 JSON 执行 5 组扰动扩展盲测，音频与结果均保留在本机。
 
 每次运行在 `work/loop-benchmark/<时间戳>/` 生成：
 
-- `summary.json`：版本、语料指纹、分组计数、耗时和各组例外 ID。
-- `cases.json`：每例的输入粗点、参考周期、输出端点、分数、误差、响度差和连续匹配证据。
+- `summary.json`：版本、语料指纹、分组计数（含 `wrongAccept`、`rejected`、`highConfWrong`、`maxScratchBytes`）、汇总 `totals`、耗时和各组例外 ID。
+- `cases.json`：每例的输入粗点、参考周期、输出端点、分数、误差、响度差、临时内存和连续匹配证据。
+- `blind.json`（仅在传入 `--blind` 时生成）：陌生 MP3 扩展盲测明细。
 
 对比工作区的两个版本时，在第一个版本运行后保留报告路径，再在第二个版本指定该报告。两次使用相同的命令范围、Node.js、FFmpeg 和设备。
 
@@ -30,7 +32,8 @@ npm run bench:loop -- --bgm "D:/path/to/cha" --compare "work/loop-benchmark/<时
 
 | 分组 | 数量 | 内容 |
 | --- | ---: | --- |
-| control | 3 | 三档各一次，反相立体声，周期 173219 个采样点的两倍，要求零采样误差 |
+| control | 3 | 三档各一次，44.1 kHz 反相立体声，周期 173219 个采样点的两倍，要求零采样误差 |
+| control-48k | 3 | 三档各一次，48 kHz 反相立体声，周期 188503 个采样点的两倍，要求零采样误差 |
 | phase | 30 | 每秒重复 500、600 或 700 ms，粗点同步偏移 0 至 90 ms，每次 10 ms |
 | gap | 1 | 相同 0.8 秒、中断 1 秒、相同 0.8 秒 |
 | translation | 2 | 内部匹配 1.8 秒，原始与前置 3 秒静音后同步平移粗点 |
@@ -48,6 +51,7 @@ npm run bench:loop -- --bgm "D:/path/to/cha" --compare "work/loop-benchmark/<时
 | off9 | 1 | B 提前 9 秒，参考周期超出搜索范围；其他周期可能也适合循环，单列放行数 |
 | fade | 1 | 在原始 B 前 1.5 秒开始线性淡出，6 秒后降到 10%，最低 5% |
 | tail | 1 | 从 A 裁起，保留第二遍开头 1.5 秒，再接 A 后第 15 至 17 秒；粗点 1.4 秒、分叉后 0.15 秒 |
+| tail-splice | 8 | 与 `tail` 相同，固定扫描 8 个拼接起点（秒）：10.5、12、12.75、14.5、16、16.75、18、19.25（共 192 例） |
 | edge | 1 | 从 A 裁起，保留第二遍开头 0.5 秒；粗点 0.22 秒、文件末尾前 0.25 秒 |
 
 旧实验使用过不同的粗点、变体和样本数。v1 固定采用以上规则，历史表格不直接充当基线。
