@@ -675,7 +675,7 @@ async function pendingAnalysis({ configuration = null, sli = null } = {}) {
         constructor(){workers.push(this);}
         postMessage(message){this.message=message;}
         terminate(){this.terminated=true;}
-        reply(start=4,end=12,confidence=100){this.onmessage({data:{jobId:this.message.jobId,ok:true,result:{start,end,confidence,diff:1-confidence/100}}});}
+        reply(start=4,end=12,confidence=100,detail){this.onmessage({data:{jobId:this.message.jobId,ok:true,result:{start,end,confidence,diff:1-confidence/100,detail}}});}
     };
     fixture.audio.decoded=periodicSignal(44100);
     importFiles(fixture,[localFile('edit-analysis.flac'), ...(sli ? [{ name: 'edit-analysis.flac.sli', text: async () => sli }] : [])]);await settle();
@@ -691,6 +691,18 @@ async function pendingAnalysis({ configuration = null, sli = null } = {}) {
     const flush=async()=>{for(const [id,callback] of [...fixture.frames]){fixture.frames.delete(id);callback(performance.now());}await settle();};
     return {...fixture,workers,flush};
 }
+
+test('splice loudness hints distinguish a louder B point from a quieter one', async () => {
+    for (const [db, expected] of [[5, /\+5\.0 dB（B 点比 A 点更响/], [-5, /-5\.0 dB（B 点比 A 点更轻/], [1, null]]) {
+        const f = await pendingAnalysis();
+        await f.flush();
+        f.workers[0].reply(4, 12, 55, { spliceLoudnessDiffDb: db });
+        await settle();
+        const text = f.elements.get('ana-details').textContent;
+        if (expected) assert.match(text, expected);
+        else assert.doesNotMatch(text, /接缝音量差/);
+    }
+});
 
 for(const [id,event,value] of [['ana-start','input','6'],['ana-end','input','14'],['ana-mode','change','fast'],['loop-start','input','5'],['loop-enable','change',null]]) {
     test(`compiled analysis cancels when ${id} changes and ignores late responses`,async()=>{

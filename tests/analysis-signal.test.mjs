@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import FFT from '../src/vendor/fft.mjs';
-import { correlationProfile, decimate, featureSimilarity, spectrumFeatures } from '../src/analysis/signal.js';
+import { correlationProfile, decimate, featureSimilarity, framePairMetrics, normalizeEnvelope, spectrumFeatures } from '../src/analysis/signal.js';
 
 function noise(length) {
     let seed = 732;
@@ -101,4 +101,36 @@ test('spectral power retains opposite-phase stereo and bounds feature lookups', 
     assert.equal(featureSimilarity(mono, stereo, -1, 0), null);
     assert.equal(featureSimilarity(mono, stereo, mono.count, 0), null);
     assert.equal(featureSimilarity(mono, stereo, NaN, 0), null);
+});
+
+test('normalizeEnvelope cancels scale and smooth fade-out envelopes while staying safe on silence', () => {
+    const rate = 4000, n = rate * 4;
+    const base = noise(n);
+    const faded = Float32Array.from(base, (v, i) => v * (1 - 0.8 * i / n));
+    const agcBase = normalizeEnvelope(base, rate);
+    const agcFaded = normalizeEnvelope(faded, rate);
+    const { scores } = correlationProfile(agcBase, agcFaded, 0, 0);
+    assert.ok(scores[0] > 0.98, `expected fade-invariant AGC corr > 0.98, got ${scores[0]}`);
+    const scaled = normalizeEnvelope(base.map(v => v * 17), rate);
+    for (let i = 0; i < n; i += 64) assert.ok(Math.abs(scaled[i] - agcBase[i]) < 1e-5);
+    const silent = normalizeEnvelope(new Float32Array(256), rate);
+    assert.ok(silent.every(v => v === 0));
+});
+
+test('spectrumFeatures exposes gain-invariant flux and active floor metadata', () => {
+    const rate = 4000;
+    const left = Float32Array.from({ length: rate * 2 }, (_, i) => {
+        const beat = (i % 1000) < 200 ? 1 : 0.2;
+        return beat * Math.sin(2 * Math.PI * 220 * i / rate);
+    });
+    const mono = spectrumFeatures([left], rate);
+    const stereo = spectrumFeatures([left, left.map(v => -v)], rate);
+    assert.equal(mono.dimensions, 30);
+    assert.ok(Number.isFinite(mono.peakDb) && mono.activeFloorDb === mono.peakDb - 38);
+    const pair = framePairMetrics(mono, stereo, 20, 20);
+    assert.ok(pair.sim > 0.99999);
+    assert.ok(Math.abs(pair.gainDb - 10 * Math.log10(2)) < 0.001);
+    const reused = { sim: 0, gainDb: 0, active: false };
+    assert.equal(framePairMetrics(mono, stereo, 20, 20, reused), reused);
+    assert.deepEqual(reused, pair);
 });

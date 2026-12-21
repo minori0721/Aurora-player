@@ -1,6 +1,6 @@
 # <img src="src/assets/aurora.svg" width="44" height="44" align="middle" alt=""> Aurora Player（极光播放器）
 
-**当前版本：v0.1.17**
+**当前版本：v0.1.18**
 
 在线体验：[music.moerika.com](https://music.moerika.com/) · [备用站点](https://player.minori0721.dpdns.org/)
 
@@ -20,9 +20,9 @@
 
 ## 本版变化
 
-- 歌词按语言选用本机字体。日文原词混入「远」等简体字时，优先用中文无衬线字体补字。
-- 换句时滚动和缩放起步更缓，上一句已唱部分逐渐淡出。支持五档字重的设备上，原词随高亮逐步加粗。
-- 律动频谱为强拍留出更多空间，高音量时减少触顶，低音量时保留鼓点起伏。
+- 智能循环分析结合波形、旋律和节奏寻找重复段。遇到淡出或尾奏变化时，会尝试将接点前移。
+- 接缝两端的音量相差至少 2 dB 时，结果会标明哪一端更响，方便试听和调整。
+- 滑动窗口复核连续重复的时长，减少把规律鼓点或几段零散相似的声音当成长循环的情况。
 
 完整版本记录见 [changelog.md](changelog.md)。
 
@@ -65,6 +65,7 @@ Cloudflare 部署自带同站下载入口；Vercel、GitHub Pages 和本地单�
 | [使用指南](docs/usage.md) | 导入、登录、播放、歌词、循环与常见问题 |
 | [部署指南](docs/deployment.md) | 静态托管、构建变量、后端 API 和单文件下载 |
 | [技术说明](docs/technical.md) | 播放引擎、预取与超时、算法、渲染、缓存和隐私边界 |
+| [智能循环基准](docs/loop-benchmark.md) | 固定测试集、真实 BGM 对照、判分与回归检查 |
 | [源码结构](docs/architecture.md) | 模块职责、开发约束、检查与版本发布 |
 | [版本记录](changelog.md) | 按版本记录功能与修复 |
 

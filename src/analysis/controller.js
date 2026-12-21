@@ -204,8 +204,13 @@ export function createAnalysis({
                     revision: inputRevision, roughA, roughB, mode, loopVersion: loopEditVersion, loopKey: previousKey, applied: false };
                 const signed = value => `${value >= 0 ? '+' : ''}${value.toFixed(5)}s`;
                 const period = result.end - result.start, roughPeriod = roughB - roughA;
+                const loudnessDb = result.detail?.spliceLoudnessDiffDb || 0;
+                const loudnessHint = Math.abs(loudnessDb) >= 2.0
+                    ? `\n接缝音量差 ${loudnessDb >= 0 ? '+' : ''}${loudnessDb.toFixed(1)} dB（B 点比 A 点更${loudnessDb > 0 ? '响' : '轻'}，建议试听）`
+                    : '';
                 domService.el.anaDetails.textContent = `A ${result.start.toFixed(5)}s (${signed(result.start - roughA)})\nB ${result.end.toFixed(5)}s (${signed(result.end - roughB)})\n周期 ${roughPeriod.toFixed(5)}s → ${period.toFixed(5)}s (${signed(period - roughPeriod)})`
-                    + (previousConfiguration ? `\n原循环周期 ${(previousConfiguration.end - previousConfiguration.start).toFixed(5)}s` : '');
+                    + (previousConfiguration ? `\n原循环周期 ${(previousConfiguration.end - previousConfiguration.start).toFixed(5)}s` : '')
+                    + loudnessHint;
                 updateResultActions();
                 domService.el.anaMsg.style.color = confidence >= 80 ? '#27ae60' : '#b06b00';
                 domService.el.anaMsg.textContent = `已生成候选 [${modeLabel}] · 匹配评分 ${confidence.toFixed(1)}/100${tookText}，原循环保持不变`;

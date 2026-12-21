@@ -75,20 +75,44 @@ export function correlationProfile(a, b, minLag, maxLag, minimumOverlap = Math.m
     }
     return { low, scores, scratchBytes: input.byteLength + fa.byteLength + fb.byteLength + output.byteLength + pa.sum.byteLength + pa.square.byteLength + pb.sum.byteLength + pb.square.byteLength };
 }
+export function normalizeEnvelope(data, rate, windowSeconds = 0.2) {
+    const length = data.length;
+    if (!length) return new Float32Array(0);
+    const square = new Float64Array(length + 1);
+    for (let i = 0; i < length; i++) {
+        const v = data[i];
+        square[i + 1] = square[i] + v * v;
+    }
+    const globalRms = Math.sqrt(square[length] / length);
+    if (globalRms <= 1e-15) return new Float32Array(length);
+    const radius = Math.max(1, Math.round(rate * windowSeconds * 0.5));
+    const floorSq = Math.max(globalRms * 0.01, 1e-12) ** 2;
+    const output = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+        const start = i > radius ? i - radius : 0;
+        const end = i + radius + 1 < length ? i + radius + 1 : length;
+        const localMeanSq = (square[end] - square[start]) / (end - start);
+        output[i] = data[i] / Math.sqrt(localMeanSq + floorSq);
+    }
+    return output;
+}
 export function spectrumFeatures(channels, rate) {
-    const size = 512, hop = 32, dimensions = 29;
+    const size = 512, hop = 64, dimensions = 30;
     const fft = new FFT(size), input = new Float64Array(size), spectrum = new Float64Array(size * 2);
     const power = new Float64Array(size / 2 + 1), window = Float64Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (size - 1)));
     const count = Math.max(1, Math.ceil(channels[0].length / hop));
     const features = new Float32Array(count * dimensions);
     const chroma = new Int16Array(power.length), band = new Int16Array(power.length);
+    const bandPower = new Float64Array(16), prevLogBand = new Float64Array(16), rawFlux = new Float64Array(count);
     for (let bin = 1; bin < power.length; bin++) {
         const frequency = bin * rate / size;
         chroma[bin] = (Math.round(69 + 12 * Math.log2(frequency / 440)) % 12 + 12) % 12;
         band[bin] = clamp(Math.floor(Math.log2(Math.max(40, frequency) / 40) / Math.log2(rate / 80) * 16), 0, 15);
     }
+    let peakDb = -Infinity, fluxSqSum = 0;
     for (let frame = 0; frame < count; frame++) {
         power.fill(0);
+        bandPower.fill(0);
         // Sum spectral power rather than waveforms so opposite-phase channels cannot cancel.
         for (const data of channels) {
             const start = frame * hop - size / 2;
@@ -102,8 +126,20 @@ export function spectrumFeatures(channels, rate) {
             const value = power[bin];
             energy += value;
             features[offset + chroma[bin]] += value;
-            features[offset + 12 + band[bin]] += value;
+            bandPower[band[bin]] += value;
         }
+        let flux = 0;
+        for (let b = 0; b < 16; b++) {
+            features[offset + 12 + b] = bandPower[b];
+            const logVal = Math.log(Math.max(bandPower[b], 1e-30));
+            if (frame > 0) {
+                const diff = logVal - prevLogBand[b];
+                if (diff > 0) flux += diff;
+            }
+            prevLogBand[b] = logVal;
+        }
+        rawFlux[frame] = flux;
+        fluxSqSum += flux * flux;
         for (const [from, to] of [[0, 12], [12, 28]]) {
             let norm = 0;
             for (let i = from; i < to; i++) {
@@ -114,9 +150,15 @@ export function spectrumFeatures(channels, rate) {
             norm = Math.sqrt(norm);
             if (norm) for (let i = from; i < to; i++) features[offset + i] /= norm;
         }
-        features[offset + 28] = Math.log(Math.max(energy, 1e-30)) * 10 / Math.LN10;
+        const db = Math.log(Math.max(energy, 1e-30)) * 10 / Math.LN10;
+        features[offset + 28] = db;
+        if (db > peakDb) peakDb = db;
     }
-    return { data: features, count, dimensions, hop, rate };
+    const fluxScale = Math.max(Math.sqrt(fluxSqSum / count), 1e-6);
+    for (let frame = 0; frame < count; frame++) {
+        features[frame * dimensions + 29] = clamp(rawFlux[frame] / fluxScale, 0, 3);
+    }
+    return { data: features, count, dimensions, hop, rate, peakDb, activeFloorDb: peakDb - 38 };
 }
 export function featureSimilarity(a, b, ia, ib) {
     if (!Number.isFinite(ia) || !Number.isFinite(ib)) return null;
@@ -127,6 +169,21 @@ export function featureSimilarity(a, b, ia, ib) {
     let chroma = 0, bands = 0;
     for (let i = 0; i < 12; i++) chroma += a.data[x + i] * b.data[y + i];
     for (let i = 12; i < 28; i++) bands += a.data[x + i] * b.data[y + i];
-    const loudness = Math.abs(a.data[x + 28] - b.data[y + 28]);
-    return { similarity: 0.6 * chroma + 0.4 * bands, loudness };
+    const dbA = a.data[x + 28], dbB = b.data[y + 28];
+    const fluxDiff = a.dimensions >= 30 && b.dimensions >= 30 ? Math.abs(a.data[x + 29] - b.data[y + 29]) : 0;
+    return { similarity: 0.6 * chroma + 0.4 * bands, loudness: Math.abs(dbA - dbB), signedLoudness: dbB - dbA, fluxDiff };
+}
+export function framePairMetrics(a, b, ia, ib, out = {}) {
+    const x = ia * a.dimensions, y = ib * b.dimensions;
+    const ad = a.data, bd = b.data;
+    let chroma = 0, bands = 0;
+    for (let i = 0; i < 12; i++) chroma += ad[x + i] * bd[y + i];
+    for (let i = 12; i < 28; i++) bands += ad[x + i] * bd[y + i];
+    const fa = ad[x + 29], fb = bd[y + 29];
+    const fluxSim = 1 - Math.min(1, Math.abs(fa - fb) / 1.5);
+    const dbA = ad[x + 28], dbB = bd[y + 28];
+    out.sim = 0.55 * chroma + 0.30 * bands + 0.15 * fluxSim;
+    out.gainDb = dbB - dbA;
+    out.active = dbA >= a.activeFloorDb && dbB >= b.activeFloorDb;
+    return out;
 }

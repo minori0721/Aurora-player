@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gapCase, phaseCases, randomCase, translationCases } from '../scripts/loop-benchmark/cases.mjs';
 import { findBestMatchByMode, releaseAnalysisBuffer } from '../src/analysis/algorithms.js';
 import { analysisPoint, createLoopAnalysisInput, describeLoopAnalysisInput, restoreLoopAnalysisInput } from '../src/analysis/input.js';
 
@@ -183,3 +184,138 @@ for (const rate of [22050, 44100, 48000, 96000]) for (const gain of [1, 0.0001])
         }
     });
 }
+
+function musicalBgm(rate = 4000, loopSec = 12, totalSec = 32) {
+    // 4-chord progression + melody + repeating 120 BPM kick drum every 0.5s
+    const chords = [
+        [261.63, 329.63, 392.00],
+        [220.00, 261.63, 329.63],
+        [174.61, 220.00, 261.63],
+        [196.00, 246.94, 293.66]
+    ];
+    const loopSamples = Math.round(loopSec * rate);
+    const motif = new Float32Array(loopSamples);
+    for (let i = 0; i < loopSamples; i++) {
+        const t = i / rate;
+        const beatPos = t % 0.5;
+        const kickEnv = Math.exp(-beatPos * 18);
+        const kick = 0.45 * kickEnv * Math.sin(2 * Math.PI * (55 + 90 * Math.exp(-beatPos * 35)) * beatPos);
+        const chord = chords[Math.floor(t / 3) % chords.length];
+        const pad = 0.14 * (Math.sin(2 * Math.PI * chord[0] * t) + Math.sin(2 * Math.PI * chord[1] * t) + Math.sin(2 * Math.PI * chord[2] * t));
+        const step = Math.floor(t / 0.75);
+        const melFreq = chord[step % 3] * 2;
+        const melEnv = Math.exp(-(t % 0.75) * 3.5);
+        const mel = 0.20 * melEnv * Math.sin(2 * Math.PI * melFreq * t);
+        motif[i] = kick + pad + mel;
+    }
+    const totalSamples = Math.round(totalSec * rate);
+    const data = Float32Array.from({ length: totalSamples }, (_, i) => motif[i % loopSamples]);
+    return { data, loopSamples, sampleRate: rate };
+}
+
+test('discontinuous matching fragments separated by a gap do not merge into a loop', () => {
+    const { source, a, b } = gapCase();
+    const result = findBestMatchByMode(source, a, b);
+    assert.ok(result.confidence < 30, JSON.stringify(result));
+    assert.ok(result.detail.contextSupport.coherentRun <= 1.0, JSON.stringify(result));
+    releaseAnalysisBuffer(source);
+});
+
+test('a steady kick and chance melodic matches do not establish a loop', () => {
+    for (const seed of [2, 15, 24, 67, 113, 142, 189]) {
+        const { source, a, b } = randomCase(seed);
+        const result = findBestMatchByMode(source, a, b);
+        assert.ok(result.confidence < 30, JSON.stringify(result));
+    }
+});
+
+test('off-by-one-beat rough bias still recovers the exact musical loop period', () => {
+    const { data, loopSamples, sampleRate } = musicalBgm(4000, 12, 32);
+    const source = audio([data, data.slice()], sampleRate);
+    for (const mode of ['fast', 'balanced', 'full']) {
+        const result = findBestMatchByMode(source, 5.2, 17.2 + 0.52, mode);
+        assert.ok(result.confidence >= 30, `${mode}: conf=${result.confidence}`);
+        assert.ok(Math.abs(result.end - result.start - loopSamples / sampleRate) <= 0.005, `${mode}: err=${result.end - result.start - loopSamples / sampleRate}`);
+    }
+    releaseAnalysisBuffer(source);
+});
+
+test('fade-out shifts splice leftward to avoid jump while preserving exact period', () => {
+    const { data, loopSamples, sampleRate } = musicalBgm(4000, 12, 32);
+    const faded = data.slice();
+    const fadeStart = Math.round(18 * sampleRate);
+    const fadeLen = Math.round(6 * sampleRate);
+    for (let i = fadeStart; i < faded.length; i++) {
+        const p = Math.min(1, (i - fadeStart) / fadeLen);
+        faded[i] *= Math.max(0.05, 1 - 0.9 * p);
+    }
+    const source = audio([faded], sampleRate);
+    // Rough B placed inside the fade-out (~20.5s, where un-faded audio is ~2.5s to the left)
+    const result = findBestMatchByMode(source, 8.6, 20.6, 'balanced');
+    assert.ok(result.confidence >= 30, `conf=${result.confidence}`);
+    assert.ok(Math.abs(result.end - result.start - loopSamples / sampleRate) <= 0.005);
+    assert.ok(result.detail.leftShiftedSeconds >= 1.2, `expected left shift >= 1.2s, got ${result.detail.leftShiftedSeconds}`);
+    assert.ok(Math.abs(result.detail.spliceLoudnessDiffDb) <= 2.5, `expected |dB| <= 2.5, got ${result.detail.spliceLoudnessDiffDb}`);
+    releaseAnalysisBuffer(source);
+});
+
+test('full-window fade-out returns exact period with gracefully discounted confidence', () => {
+    const { data, loopSamples, sampleRate } = musicalBgm(4000, 12, 30);
+    const atten = data.slice();
+    const gain = Math.pow(10, -5 / 20);
+    for (let i = Math.round(14 * sampleRate); i < atten.length; i++) atten[i] *= gain;
+    const source = audio([atten], sampleRate);
+    const result = findBestMatchByMode(source, 8.1, 20.2, 'balanced');
+    assert.ok(Math.abs(result.end - result.start - loopSamples / sampleRate) <= 0.005);
+    assert.ok(result.confidence >= 30 && result.confidence < 80, `expected discounted candidate confidence [30, 80), got ${result.confidence}`);
+    assert.ok(result.detail.spliceLoudnessDiffDb <= -3.5, `expected spliceLoudnessDiffDb <= -3.5, got ${result.detail.spliceLoudnessDiffDb}`);
+    releaseAnalysisBuffer(source);
+});
+
+test('truncated diverging tail (1234 12 half-5) avoids stepping into the tail', () => {
+    const { data, loopSamples, sampleRate } = musicalBgm(4000, 12, 30);
+    const matchEnd = Math.round(17.5 * sampleRate);
+    const tailLen = Math.round(2.0 * sampleRate);
+    const out = new Float32Array(matchEnd + tailLen);
+    out.set(data.subarray(0, matchEnd), 0);
+    // Append unrelated loud noise as the diverging "half-5" tail
+    out.set(noise(tailLen, 0.35), matchEnd);
+    const source = audio([out], sampleRate);
+    const splitSec = matchEnd / sampleRate;
+    const result = findBestMatchByMode(source, 5.4, splitSec + 0.15, 'balanced');
+    assert.ok(result.confidence >= 30, `conf=${result.confidence}`);
+    assert.ok(Math.abs(result.end - result.start - loopSamples / sampleRate) <= 0.005);
+    assert.ok(result.end <= splitSec + 0.02, `expected end <= ${splitSec}, got ${result.end}`);
+    releaseAnalysisBuffer(source);
+});
+
+test('short boundary overlap (half-1 234 half-1, 0.5s) recovers exact period near EOF', () => {
+    const rate = 4000, period = Math.round(rate * 10.237) + 3, motif = noise(period, 0.25);
+    const total = period + Math.round(0.5 * rate);
+    const data = Float32Array.from({ length: total }, (_, i) => motif[i % period]);
+    const source = audio([data], rate);
+    for (const mode of ['fast', 'balanced', 'full']) {
+        const result = findBestMatchByMode(source, 0.22, total / rate - 0.25, mode);
+        assert.ok(result.confidence >= 30, `${mode}: conf=${result.confidence}`);
+        assert.equal(Math.round((result.end - result.start) * rate), period);
+    }
+    releaseAnalysisBuffer(source);
+});
+
+test('alternating short matches (0.5s-0.7s per second) cannot bypass continuity via 50% coverage', () => {
+    for (const { id, source, a, b } of phaseCases()) {
+        const result = findBestMatchByMode(source, a, b);
+        assert.ok(result.confidence < 30, id + ': ' + JSON.stringify(result));
+        assert.ok(result.detail.contextSupport.coherentRun < 1.3, id + ': ' + JSON.stringify(result));
+        releaseAnalysisBuffer(source);
+    }
+});
+
+test('interior short match near start of file is translation-invariant to leading silence', () => {
+    for (const { source, a, b } of translationCases()) {
+        const result = findBestMatchByMode(source, a, b);
+        assert.equal(result.detail.contextSupport.fileEdgeAnchored, false);
+        assert.ok(result.confidence < 30, JSON.stringify(result));
+        releaseAnalysisBuffer(source);
+    }
+});

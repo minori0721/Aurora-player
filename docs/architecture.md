@@ -36,8 +36,8 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/netease/cloud.js`、`cloud-preparation.js` | 云盘任务、直接导入、临时文件直传、入库核验及 Worker 生命周期 |
 | `src/audio/cloud-tags.js`、`cloud-worker.js` | MP3/FLAC 元数据增补、最终文件 MD5、按需离线计算 |
 | `src/netease/images.js` | 云音乐缩略图近屏加载、可见失败重试和迷你封面复用 |
-| `src/analysis/algorithms.js` | 三档周期搜索、原采样率精修和联合接缝选点的纯计算模块 |
-| `src/analysis/signal.js` | 低通降采样、FFT 相关曲线及多声道频谱特征 |
+| `src/analysis/algorithms.js` | 三档周期搜索、原采样率精修、滑动窗口复核和联合接缝选点 |
+| `src/analysis/signal.js` | 低通降采样、局部响度归一化、FFT 相关曲线及多声道频谱特征 |
 | `src/analysis/input.js` | A/B 局部声道窗口、原始采样位置映射与 Worker 数据准备 |
 | `src/analysis/worker.js`、`controller.js` | Worker 消息处理、任务生命周期、分析面板 |
 | `src/storage/` | 请求缓存、IndexedDB、播放列表持久化与数据迁移 |
@@ -52,6 +52,7 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/vendor/` | 前端库的固定源码与原许可证 |
 | `server/` | Cloudflare 同站下载入口、音频流转发与目标地址校验 |
 | `scripts/`、`tests/` | 构建、配置注入、检查、开发服务、发布及测试 |
+| `scripts/loop-benchmark/` | [智能循环基准](loop-benchmark.md)的输入生成、判分、逐例对比和参考结果 |
 
 ## 状态与依赖
 
