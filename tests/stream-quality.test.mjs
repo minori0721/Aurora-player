@@ -160,7 +160,7 @@ test('header/body stalls and cancellation are bounded and do not retry', async t
 
 function onlineFixture({ type = 'flac', header = async () => flacHeader(), preloaded = null, br = 320000, fetchLyrics = async () => {} } = {}) {
     let token = 0, options, headerCalls = 0, fullCalls = 0, starts = 0;
-    const tags = [], errors = [], logs = [];
+    const tags = [], errors = [], logs = [], notices = [];
     const resolver = { getNeteaseMatchStrategy() {}, resolveNeteaseAudioUrlWithTimeout: async () => resolved };
     const transfer = {
         async fetchAudioHeader(url, request) { headerCalls++; return header(url, request); },
@@ -191,11 +191,11 @@ function onlineFixture({ type = 'flac', header = async () => flacHeader(), prelo
         dom: { el: Object.fromEntries(['title', 'img', 'lyricBox'].map(key => [key, new FakeElement()])) },
         analysis: { resetLoopAnalysisWorkerAudio() {} }, loop: { resetLoopUI() {} }, covers: { setMainCover() {} },
         content: { setMainMusicEntityLinks() {} }, debug: { log(message) { logs.push(message); } },
-        lyrics: { resetTrackLyrics() {}, showLyricStatus() {}, takePrefetchedLyric() {}, fetchLyricById: fetchLyrics, setArtistTag(source, label) { tags.push(label); } },
+        lyrics: { resetTrackLyrics() {}, showLyricStatus(text) { notices.push(text); }, takePrefetchedLyric() {}, fetchLyricById: fetchLyrics, setArtistTag(source, label) { tags.push(label); } },
         resolver, transfer
     });
     const start = () => online.playNeteaseSong({ id: 1, name: 'Test', ar: [], al: { picUrl: 'https://cdn.test/cover.jpg' } });
-    return { start, playback, auth, metadata, tags, errors, logs, resolved, resolver, transfer, get options() { return options; },
+    return { start, playback, auth, metadata, tags, errors, logs, notices, resolved, resolver, transfer, get options() { return options; },
         get headerCalls() { return headerCalls; }, get fullCalls() { return fullCalls; }, get starts() { return starts; } };
 }
 
@@ -277,10 +277,13 @@ test('stream resource never retains a failed download between preparations', asy
 
 test('playback exposes safe matching failure details instead of a generic missing URL code', async () => {
     const f = onlineFixture(); f.resolved.candidates = [];
-    f.resolved.error = Object.assign(new Error('备用音源暂不可用（bikonoo: HTTP 500）'), { code: 'AUDIO_URL_UNAVAILABLE' });
+    f.resolved.error = Object.assign(new Error('备用音源暂不可用（bikonoo: HTTP 500）'), {
+        code: 'AUDIO_URL_UNAVAILABLE', userMessage: '暂未找到可播放的音源'
+    });
     await f.start();
     assert.deepEqual(f.errors, ['error']); assert.equal(f.starts, 0);
     assert.ok(f.logs.some(message => message.includes('bikonoo: HTTP 500')));
+    assert.equal(f.notices.at(-1), '暂未找到可播放的音源');
     assert.ok(!f.logs.some(message => message.includes('NO_URL_FROM_OFFICIAL')));
 });
 

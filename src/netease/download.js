@@ -343,7 +343,7 @@ export function createDownload({
                                 // 2. 更新文本提示
                                 metaEl.textContent = matchFailure?.failures?.some(failure => !['empty', 'trial'].includes(failure.kind))
                                     ? '音源暂不可用，请稍后重试' : '暂无完整音频资源';
-                                metaEl.title = matchFailure?.message || '';
+                                metaEl.title = matchFailure?.userMessage || '';
                                 metaEl.style.color = 'var(--text-sub)'; // 恢复默认颜色
 
                                 // 3. 显示不可用按钮

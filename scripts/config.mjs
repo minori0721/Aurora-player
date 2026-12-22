@@ -1,5 +1,5 @@
 export const DEFAULT_CONFIG = Object.freeze({
-    API_BASE_URL: 'https://musicproxy.minori.eu.cc',
+    API_BASE_URL: 'https://musicproxy.moerika.com',
     DOWNLOAD_PROXY_URL: 'https://proxy.minori0721.dpdns.org'
 });
 

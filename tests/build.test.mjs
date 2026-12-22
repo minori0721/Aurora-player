@@ -105,6 +105,7 @@ test('production build is deterministic and environment injection is public/allo
     const again = await buildHtml({ env: {} });
     assert.equal(again.html, built.html);
     const configured = await buildHtml({ env: { API_BASE_URL: 'https://api.example.com/v1/', DOWNLOAD_PROXY_URL: 'https://proxy.example.com', GH_TOKEN: 'must-never-enter-html' } });
+    assert.equal(readPublicConfig({}).API_BASE_URL, 'https://musicproxy.moerika.com');
     assert.equal(configured.config.API_BASE_URL, 'https://api.example.com/v1');
     assert.equal(configured.html.includes('must-never-enter-html'), false);
     assert.equal(configured.html.includes('https://api.example.com/v1'), true);

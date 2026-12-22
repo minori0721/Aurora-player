@@ -13,30 +13,37 @@ test('upstream directory audit identifies retired and newly available providers 
     assert.deepEqual(orders, before);
 });
 
-test('source audit merges JS and YAML names without contacting configured URLs', async () => {
-    let calls = 0;
-    const configured = [...new Set(Object.values(MATCH_SOURCE_ORDERS).flat().filter(Boolean))];
+test('only the API modules are eligible; community names never become requests', async () => {
+    const calls = [];
     const result = await checkMatchSources(async (url, options) => {
-        calls++;
-        if (url.endsWith('/contents/sources.yaml')) return new Response('brandnew: https://test.invalid/{id}\nmsls:\n  url: https://test.invalid/audio\n');
-        assert.equal(url, 'https://api.github.com/repos/NeteaseCloudMusicApiEnhanced/UnblockNeteaseMusic-utils/contents/modules');
+        calls.push(url);
         assert.equal(options.headers.Authorization, undefined);
-        return new Response(JSON.stringify(entries(configured)));
+        if (url.endsWith('/sources.yaml')) return new Response('brandnew: https://test.invalid/{id}');
+        if (url.includes('/vendor/')) return Response.json(entries(['msls', 'byfuns']));
+        assert.match(url, /MoeFurina/);
+        return Response.json(entries(['msls', 'extra']));
     });
-    assert.equal(calls, 2); assert.deepEqual(result.missing, []); assert.deepEqual(result.unconfigured, ['brandnew']);
-    assert.equal(result.available.length, configured.length + 1);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(result.available, ['byfuns', 'msls']);
+    assert.deepEqual(result.communityOnly, ['brandnew', 'extra']);
+    assert.ok(!result.missing.includes('byfuns'));
 });
 
-test('a missing or invalid YAML catalog blocks partial rankings', async () => {
+test('missing or invalid community YAML cannot break an API audit', async () => {
     for (const config of [new Response('', { status: 404 }), new Response('[]'), new Response('name: {}')]) {
-        await assert.rejects(checkMatchSources(async url => url.endsWith('/modules')
-            ? Response.json(entries(['unm'])) : config));
+        const result = await checkMatchSources(async url => url.endsWith('/modules')
+            ? Response.json(entries(['unm'])) : config);
+        assert.equal(result.communityUnavailable, true);
+        assert.equal(result.fallback, false);
+        assert.deepEqual(result.available, ['unm']);
     }
 });
 
-test('an unavailable or malformed upstream directory cannot be reported as a successful audit', async () => {
-    await assert.rejects(checkMatchSources(async () => new Response('{}', { status: 403 })), /HTTP 403/);
+test('unavailable API directory preserves every configured source without claiming deletion', async () => {
     for (const value of [{ message: 'rate limited' }, [], [{ type: 'dir', name: 'modules' }]]) {
-        await assert.rejects(checkMatchSources(async () => new Response(JSON.stringify(value))), /empty or invalid/);
+        const result = await checkMatchSources(async () => Response.json(value));
+        assert.ok(result.fallback);
+        assert.deepEqual(result.missing, []);
+        assert.deepEqual(result.available, [...new Set(Object.values(MATCH_SOURCE_ORDERS).flat().filter(Boolean))].sort());
     }
 });

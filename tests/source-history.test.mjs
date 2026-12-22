@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sourceDay, selectDailySamples, SOURCE_SAMPLES, SOURCE_AUDIT_VERSION } from '../scripts/update-match-sources.mjs';
 import { MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
-import { validateSourceSnapshot, selectSourceHistory, planWeeklySourceUpdate, formatWeeklySourceReport } from '../scripts/source-history.mjs';
+import { validateSourceSnapshot, selectSourceHistory, planWeeklySourceUpdate, formatWeeklySourceReport, weeklyTitle } from '../scripts/source-history.mjs';
 import { collectSourceHistory, readSourceSnapshot } from '../scripts/summarize-match-sources.mjs';
 
 const NOW = new Date('2026-11-09T03:10:00Z');
@@ -21,6 +21,17 @@ function snapshot(age, providers = { a: 6, b: 6 }, options = {}) {
             ...(options[source] || {}) }))) };
 }
 const week = factory => Array.from({ length: 7 }, (_, age) => factory(age));
+
+test('catalog migration reuses old observations, but never retires providers on directory failure', () => {
+    const records = week(age => snapshot(age, { a: 6, b: 5, weak: 0 }));
+    for (const record of records.slice(1)) record.upstream = 'NeteaseCloudMusicApiEnhanced/UnblockNeteaseMusic-utils';
+    records[0].directory = { available: ['a', 'b'], tested: ['a', 'b', 'weak'], fallback: true };
+    const result = planWeeklySourceUpdate(records, { now: NOW, orders: orders(['a', 'b', 'weak']) });
+    assert.equal(result.days, 7);
+    assert.ok(result.orders.balanced.includes('weak'));
+    assert.match(formatWeeklySourceReport(result), /暂停增删/);
+    assert.equal(validateSourceSnapshot({ ...records[0], upstream: 'unknown' }), null);
+});
 
 test('Shanghai day boundaries and rotating samples keep three anchors and cover twelve songs', () => {
     assert.equal(sourceDay('2026-11-08T15:59:59Z'), '2026-11-08');
@@ -68,11 +79,67 @@ test('small weighted differences preserve order and format-specific profiles rem
     assert.equal(formats.orders.hires[0], 'b');
 });
 
+test('weekly PR shows the original catalog, new source, changed first choices and Shanghai times', () => {
+    const before = { ...orders(['a', 'b']), alignment: ['a', null] };
+    const records = [0, 2, 3].map(age => snapshot(age, { a: 6, b: 0, fresh: 6 }, { fresh: { format: 'flac', bits: 24 } }));
+    const result = planWeeklySourceUpdate(records, { now: NOW, orders: before });
+    assert.equal(result.songCount, 6);
+    assert.deepEqual(result.currentOrders, before);
+    assert.equal(weeklyTitle(result), 'chore: 音源更新：新增 fresh，无损首选 a → fresh，Hi-Res首选 a → fresh');
+    const body = formatWeeklySourceReport(result);
+    assert.match(body, /普通 \| a → b → auto \| a → fresh → b → auto/);
+    assert.match(body, /歌词取样 \| a \| 不变/);
+    assert.match(body, /2026-11-09 \| 11:10:00/);
+    assert.match(body, /fresh \| — \| — \| — \| 6\/6 \| 6\/6 \| — \| 6\/6/);
+    assert.match(body, /备用来源无机会补救/);
+    const same = planWeeklySourceUpdate(records, { now: NOW, orders: result.orders });
+    assert.equal(same.changed, false);
+    assert.match(weeklyTitle(same), /顺序不变/);
+    const incomplete = planWeeklySourceUpdate([], { now: NOW, orders: before });
+    assert.match(formatWeeklySourceReport(incomplete), /保持当前名单/);
+    assert.doesNotMatch(formatWeeklySourceReport(incomplete), /同样本回放/);
+});
+
+test('paired replay distinguishes first hits, rescues, independent hits and preferred FLAC upgrades', () => {
+    const records = [0, 1, 2].map(age => snapshot(age, { a: 3, b: 5, c: 6 },
+        { b: { format: 'flac', bits: 16, elapsedMs: 900 } }));
+    // One day has no observations for c: comparing the two catalogs must exclude that whole day.
+    records.push(snapshot(3, { a: 6, b: 6 }));
+    const result = planWeeklySourceUpdate(records, { now: NOW, orders: orders(['a', 'b']) });
+    const { balanced, lossless } = result.comparison;
+    assert.equal(balanced.count, 18);
+    assert.equal(balanced.current.hits, 15);
+    assert.equal(balanced.current.probes, 27);
+    assert.equal(balanced.current.meanMs, 1050);
+    assert.equal(balanced.proposed.hits, 18);
+    assert.deepEqual(balanced.current.contributions[1], { source: 'b', opportunities: 9, rescued: 6, upgrades: 0 });
+    assert.equal(result.metrics.find(item => item.source === 'c').exclusiveHits, 3);
+    assert.equal(lossless.current.flac, 15);
+    assert.equal(lossless.current.contributions[1].upgrades, 9);
+    assert.equal(lossless.current.contributions[1].rescued, 6);
+    assert.equal(lossless.current.hits, 15);
+});
+
+test('weekly failure costs include legacy timeouts but keep missing days and success latency separate', () => {
+    const records = [0, 1, 2].map(age => snapshot(age, { a: 4, b: 6 }));
+    for (const record of records) {
+        Object.assign(record.rows[4], { reason: 'TimeoutError', elapsedMs: 15000 });
+        Object.assign(record.rows[5], { reason: 'AUDIO_CORS', elapsedMs: 1000 });
+    }
+    const result = planWeeklySourceUpdate(records.map(validateSourceSnapshot), { now: NOW, orders: orders(['a', 'b']) });
+    const a = result.metrics[0];
+    assert.equal(a.failures, 6); assert.equal(a.timeouts, 3);
+    assert.equal(a.failureP95Ms, 15000); assert.equal(a.failureMeanMs, 8000);
+    assert.equal(a.medianMs, 600); assert.equal(result.metrics[1].failureP95Ms, null);
+    assert.match(formatWeeklySourceReport(result), /3\/18 \(16\.7%\).*TIMEOUT × 3，AUDIO_CORS × 3/);
+});
+
 test('a latest source-specific outage outranks old successes without removing the source', () => {
     const result = planWeeklySourceUpdate(week(age => snapshot(age, { a: age === 0 ? 0 : 6, b: 3, c: 2 })),
         { now: NOW, orders: orders(['a', 'b', 'c']) });
     assert.deepEqual(result.orders.balanced, ['b', 'c', 'a', null]);
     assert.equal(result.metrics.find(item => item.source === 'a').recentOutage, true);
+    assert.match(formatWeeklySourceReport(result), /普通：b 排到 a 前，a 最近一次检测全部失败/);
 });
 
 test('missing current data, a current global outage, and fewer than three days preserve the catalog', () => {
@@ -94,6 +161,23 @@ test('new sources require three successful days; missing historical observations
     assert.deepEqual(result.orders.balanced, ['retired', 'a', 'b', null]);
     records[2] = snapshot(2, { a: 6, b: 6, fresh: 6, narrow: 2 });
     assert.ok(planWeeklySourceUpdate(records, { now: NOW, orders: initial }).orders.balanced.includes('fresh'));
+});
+
+test('blocked probes cannot generate a failure day, promotion evidence or a replay hit', () => {
+    const records = week(age => {
+        const entry = snapshot(age, { a: 6, b: 5, legacy: 0 });
+        entry.directory = { available: ['a', 'b'], tested: entry.directory.available };
+        if (!age) for (const row of entry.rows) if (row.source === 'legacy') row.reason = 'CIRCUIT_OPEN';
+        return entry;
+    });
+    const result = planWeeklySourceUpdate(records, { now: NOW, orders: orders(['a','b','legacy']) });
+    const legacy = result.metrics.find(item => item.source === 'legacy');
+    assert.equal(legacy.failedDays, 6);
+    assert.equal(legacy.recentOutage, false);
+    assert.equal(legacy.retire, false);
+    assert.equal(legacy.attempts, 36);
+    assert.equal(result.comparison.balanced.count, 36);
+    assert.match(formatWeeklySourceReport(result), /CIRCUIT_OPEN × 6/);
 });
 
 test('retirement requires seven observed failures in thirty days; outages skip and success resets', () => {
@@ -220,6 +304,21 @@ test('weekly reports can be reconstructed from stored daily JSON without a secon
         assert.equal(rerun.changed, false);
         assert.equal(rerun.metrics.find(item => item.source === 'a').attempts, 42);
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('a directory outage freezes alignment and keeps separate profile memberships', () => {
+    const initial = { ...orders(['a', 'b']), hires: ['b', null], alignment: ['a', null] };
+    const records = week(age => snapshot(age, { a: 6, b: 6 }, {
+        a: { mode: 'CBR', rangeOk: false, bitrateKbps: 320 },
+        b: { mode: 'CBR', rangeOk: true, bitrateKbps: 128 }
+    }));
+    const plan = () => planWeeklySourceUpdate(records, { now: NOW, orders: initial });
+    records[0].directory.fallback = true;
+    assert.deepEqual(plan().orders, initial);
+    for (const day of records) for (const row of day.rows) row.rangeOk = false;
+    assert.deepEqual(plan().orders.alignment, ['a', null]);
+    records[0].directory.fallback = false;
+    assert.deepEqual(plan().orders.alignment, [null]);
 });
 
 test('alignment ranking requires measured ranges; legacy snapshots preserve the previous choice', () => {

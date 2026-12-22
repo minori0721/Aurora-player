@@ -480,6 +480,16 @@ export function createCache({
                 if (!resp.ok) {
                     const error = new Error(`HTTP ${resp.status}`);
                     error.status = resp.status;
+                    // Single-source failures keep HTTP 500 for older clients.
+                    // Only extract the short machine code, never the provider message.
+                    const length = Number(resp.headers?.get?.('content-length'));
+                    if (resp.status === 500 && /\/song\/url\/match(?:\?|$)/.test(url)
+                        && length > 0 && length <= 4096 && resp.headers.get('content-type')?.includes('application/json')) {
+                        try {
+                            const reason = (await resp.json())?.reason;
+                            if (typeof reason === 'string' && /^[a-z_]{1,32}$/.test(reason)) error.matchReason = reason;
+                        } catch { /* Preserve the original status for non-JSON legacy errors. */ }
+                    }
                     const retryAfter = resp.headers?.get?.('Retry-After')?.trim();
                     if (retryAfter) {
                         const wait = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();

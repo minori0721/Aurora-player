@@ -2,6 +2,15 @@ import { cleanCookie, hashCacheScope, toHttps } from '../shared/text.js';
 import { inferAudioTypeFromUrl } from '../audio/quality.js';
 import { MATCH_SOURCE_ORDERS } from './match-sources.js';
 
+const MATCH_REASONS = new Map([
+    ['no_match', 'empty'], ['timeout', 'source-timeout'], ['rate_limited', 'source-limit'],
+    ['busy', 'busy'], ['circuit_open', 'cooldown'], ['cancelled', 'cancelled'],
+    ['source_error', 'provider'], ['source_unavailable', 'provider'], ['unavailable', 'provider'],
+    ['internal_error', 'api'], ['unknown_source', 'provider']
+]);
+const RECOVERY_BUDGET_MS = 16_000;
+const RECOVERY_ORDERED_LIMIT = 2;
+
 export function createResolver({
     api: apiService,
     auth: authService,
@@ -43,6 +52,8 @@ export function createResolver({
 
     const neteaseResolvedAudioCache = new Map();
     const matchFailures = new Map();
+    let matchThrottle = null;
+    let gatewayCooldown = null;
     const MATCH_FAILURE_COOLDOWN_MS = 30_000;
     let cacheGeneration = 0;
     let entitlementRevision = 0;
@@ -61,6 +72,8 @@ export function createResolver({
         if (entitlementsChanged) entitlementRevision = Math.max(Date.now(), entitlementRevision + 1);
         neteaseResolvedAudioCache.clear();
         matchFailures.clear();
+        matchThrottle = null;
+        gatewayCooldown = null;
     }
 
     function getOfficialAudioApiUrl(songId, level) {
@@ -78,13 +91,22 @@ export function createResolver({
         }
     }
 
+    function matchUrl(songId, source, sources, batch) {
+        let params = source ? `&source=${encodeURIComponent(source)}` : '';
+        if (batch && source === sources[0] && source) {
+            params += `&cascade=${encodeURIComponent(sources.slice(1).filter(Boolean).join(','))}`;
+        } else if (!source && batch) {
+            params += `&skip=${encodeURIComponent(sources.filter(Boolean).join(','))}`;
+        }
+        return apiService.buildApiUrl(`/song/url/match?id=${songId}${params}`);
+    }
+
     async function invalidateNeteaseResolvedAudioCache(songId, level = authService.neteaseQuality, cookie = authService.neteaseCookie) {
         neteaseResolvedAudioCache.delete(getNeteaseResolvedAudioCacheKey(songId, level, cookie));
         const urls = [getOfficialAudioApiUrl(songId, level)];
-        for (const source of getNeteaseMatchSources(getNeteaseMatchStrategy(level))) {
-            const sourceParam = source ? `&source=${encodeURIComponent(source)}` : '';
-            urls.push(apiService.buildApiUrl(`/song/url/match?id=${songId}${sourceParam}`));
-        }
+        const sources = getNeteaseMatchSources(getNeteaseMatchStrategy(level));
+        for (const source of sources) urls.push(matchUrl(songId, source, sources, true));
+        urls.push(matchUrl(songId, sources[0], sources, false));
         await Promise.all(urls.map((url, index) => cacheService.invalidateJsonCache(url, 'auto', index ? '' : cleanCookie(cookie))));
     }
 
@@ -104,26 +126,32 @@ export function createResolver({
                decoded.includes('/musicrep-ts/');
     }
 
-    function describeMatchFailure(source, error) {
+    function describeMatchFailure(source, error, reason) {
         const status = Number(error?.status) || 0;
         const apiCode = Number(error?.apiCode) || 0;
-        const kind = status === 429 || apiCode === 429 ? 'rate-limit'
-            : error?.timeout || error?.name === 'TimeoutError' ? 'timeout'
+        const fallback = error?.timeout || error?.name === 'TimeoutError' ? 'timeout'
             : status ? 'http' : apiCode ? 'api' : error?.name === 'SyntaxError' ? 'response' : 'network';
-        return { source: source || 'auto', kind, status, apiCode };
+        const kind = status === 429 || apiCode === 429 ? 'rate-limit' : MATCH_REASONS.get(reason) || fallback;
+        return { source: source || 'auto', kind, status, apiCode, reason: MATCH_REASONS.has(reason) ? reason : undefined };
     }
 
     function matchError(failures, skippedTrial) {
-        const descriptions = failures.slice(0, 3).map(failure => {
+        const descriptions = failures.map(failure => {
             const detail = failure.coolingDown ? `${failure.status ? `HTTP ${failure.status}，` : ''}${Math.ceil(failure.retryAfterMs / 1000)}秒后可重试`
                 : failure.status ? `HTTP ${failure.status}` : failure.apiCode ? `接口错误 ${failure.apiCode}`
                 : ({ timeout: '请求超时', network: '网络错误', response: '响应格式异常', empty: '没有完整链接', trial: '仅试听' }[failure.kind] || '暂不可用');
-            return `${failure.source}: ${detail}`;
+            const elapsed = failure.elapsedMs == null ? '' : ` · ${failure.elapsedMs}ms`;
+            return `${failure.source}: ${detail}${failure.reason ? ' · ' + failure.reason : ''}${elapsed}`;
         });
         const unavailable = failures.some(failure => !['empty', 'trial'].includes(failure.kind));
-        const message = unavailable ? '备用音源暂不可用' : skippedTrial ? '仅获取到试听片段，没有完整音频' : '没有找到可播放的完整音频';
-        return Object.assign(new Error(`${message}${descriptions.length ? `（${descriptions.join('；')}${failures.length > 3 ? '；…' : ''}）` : ''}`), {
-            code: 'AUDIO_URL_UNAVAILABLE', failures
+        const last = failures.at(-1);
+        const userMessage = last?.kind === 'rate-limit' || last?.kind === 'source-limit' ? '请求过于频繁，请稍后重试'
+            : last?.kind === 'network' ? '网络连接异常'
+            : last?.kind === 'timeout' || last?.kind === 'source-timeout' ? '音源请求超时，请稍后重试'
+            : unavailable ? '音源服务暂时不可用' : '暂未找到可播放的音源';
+        const message = skippedTrial && !unavailable ? '仅获取到试听片段，没有完整音频' : userMessage;
+        return Object.assign(new Error(`${message}${descriptions.length ? `（${descriptions.join('；')}）` : ''}`), {
+            code: 'AUDIO_URL_UNAVAILABLE', failures, userMessage
         });
     }
 
@@ -133,6 +161,10 @@ export function createResolver({
         const preferLossless = strategy === 'lossless' || strategy === 'hires';
         const sources = getNeteaseMatchSources(strategy);
         const preferredSources = new Set(preferLossless ? sources.slice(0, 2) : []);
+        const batch = !Array.isArray(strategy) && sources.at(-1) === null && strategy !== 'alignment';
+        const attempted = new Set();
+        let recovery = null;
+        const endpoint = apiService.buildApiUrl('/song/url/match');
         const failures = [];
         const generation = cacheGeneration;
         const accountKey = getNeteaseResolvedAudioCacheKey(songId, level);
@@ -144,24 +176,60 @@ export function createResolver({
 
         for (const source of sources) {
             assertActive();
+            if (attempted.has(source) || (source && recovery?.lookups >= RECOVERY_ORDERED_LIMIT)) continue;
+            if (matchThrottle?.endpoint === endpoint && matchThrottle.until > Date.now()) {
+                failures.push({ source: 'match', kind: 'rate-limit', status: 429, coolingDown: true, retryAfterMs: matchThrottle.until - Date.now() });
+                break;
+            }
+            const idle = (options.requestPriority?.value ?? options.priority) === 'idle';
+            if (idle && gatewayCooldown?.endpoint === endpoint && gatewayCooldown.until > Date.now()) {
+                failures.push({ ...gatewayCooldown.failure, coolingDown: true, retryAfterMs: gatewayCooldown.until - Date.now() });
+                break;
+            }
             if (fallback && !preferredSources.has(source)) return { ...fallback, skippedTrial };
-            const failureKey = `${accountKey}|${source || 'auto'}`;
+            const failureKey = `${endpoint}|${accountKey}|${source || 'auto'}`;
             let previous = matchFailures.get(failureKey);
             if (previous?.until <= Date.now()) { matchFailures.delete(failureKey); previous = null; }
-            if (previous && ((options.requestPriority?.value ?? options.priority) === 'idle' || previous.failure.kind === 'rate-limit')) {
+            if (previous && (idle || previous.failure.kind === 'rate-limit')) {
                 failures.push({ ...previous.failure, coolingDown: true, retryAfterMs: Math.max(0, previous.until - Date.now()) });
+                if (batch && previous.complete) break;
                 continue;
             }
-            const sourceParam = source ? `&source=${encodeURIComponent(source)}` : '';
+            let complete = false, grouped = false, reason;
+            const start = Date.now();
             try {
-                // This endpoint does not consume account cookies; keep its short public cache shared.
-                const url = apiService.buildApiUrl(`/song/url/match?id=${songId}${sourceParam}`);
-                const matchJson = fallback
-                    ? await transferService.withRequestTimeout(options.signal, 5000, '等待更高音质超时', signal =>
-                        cacheService.cachedFetchJson(url, { ...options, signal }, ttl))
+                // Older APIs ignore cascade and return just the requested first source.
+                const remaining = recovery ? recovery.until - start : 0;
+                if (recovery && remaining <= 0) break;
+                const autoRecovery = recovery && !source;
+                const url = matchUrl(songId, source, autoRecovery ? [...attempted] : sources, batch);
+                if (recovery && source) {
+                    attempted.add(source);
+                    recovery.lookups++;
+                }
+                const requestOptions = autoRecovery ? { ...options, cacheScope: 'none' } : options;
+                const matchJson = fallback || recovery
+                    ? await transferService.withRequestTimeout(options.signal, recovery ? remaining : 5000,
+                        recovery ? '音源补救超时' : '等待更高音质超时', signal =>
+                            cacheService.cachedFetchJson(url, { ...requestOptions, signal }, ttl))
                     : await cacheService.cachedFetchJson(url, options, ttl);
                 assertActive();
+                grouped = batch && source === sources[0] && Array.isArray(matchJson?.attempted);
+                if (grouped) {
+                    for (const name of matchJson.attempted.slice(0, 12)) {
+                        if (typeof name === 'string' && /^[a-z0-9_-]{1,16}$/.test(name)) attempted.add(name);
+                    }
+                    complete = matchJson.complete === true;
+                }
+                reason = matchJson?.reason;
+                if (Number(matchJson?.code) && canCommit() && gatewayCooldown?.endpoint === endpoint) gatewayCooldown = null;
+                const resolvedSource = grouped && attempted.has(matchJson.source) ? matchJson.source : source;
                 if (Number(matchJson?.code) !== 200) {
+                    if (grouped && matchJson.complete === false && reason === 'timeout' && attempted.has(source)) {
+                        // Preserve the next two choices before the server's differently ordered auto pass.
+                        // The caller's original deadline and cancellation signal still take precedence.
+                        recovery = { until: Date.now() + RECOVERY_BUDGET_MS, lookups: 0 };
+                    }
                     const apiCode = Number(matchJson?.code);
                     throw Object.assign(new Error('匹配接口响应异常'), { apiCode: Number.isSafeInteger(apiCode) ? apiCode : 0, name: apiCode ? 'Error' : 'SyntaxError' });
                 }
@@ -177,10 +245,10 @@ export function createResolver({
                     const candidate = {
                         audioUrl,
                         proxyUrl: audioUrl === dataUrl && proxyUrl && !proxyIsTrial ? proxyUrl : '',
-                        source: source || 'auto',
+                        source: resolvedSource || 'auto',
                         skippedTrial
                     };
-                    if (preferredSources.has(source) && inferAudioTypeFromUrl(audioUrl) !== 'flac') {
+                    if (preferredSources.has(resolvedSource) && inferAudioTypeFromUrl(audioUrl) !== 'flac') {
                         fallback ||= candidate;
                         onFallback?.(fallback);
                         continue;
@@ -188,19 +256,32 @@ export function createResolver({
                     return inferAudioTypeFromUrl(audioUrl) === 'flac' ? candidate : fallback || candidate;
                 }
                 failures.push({ source: source || 'auto', kind: dataIsTrial || proxyIsTrial ? 'trial' : 'empty', status: 0, apiCode: 0 });
+                if (complete) break;
             } catch (e) {
                 assertActive();
                 if (fallback && e.timeout) return { ...fallback, skippedTrial };
                 if (e.name === 'AbortError') throw e;
-                const failure = describeMatchFailure(source, e);
+                const failure = describeMatchFailure(grouped ? `批量[${[...attempted].join(',')}]` : source, e, reason ?? e.matchReason);
+                failure.elapsedMs = Math.max(0, Date.now() - start);
                 failures.push(failure);
+                // All built-in providers use the same endpoint. A legacy HTTP 500
+                // is still a single-provider miss and must fall through.
+                if (batch && (['network', 'timeout', 'response'].includes(failure.kind) || [502, 503, 504].includes(failure.status))) {
+                    if (canCommit()) gatewayCooldown = { endpoint, until: Date.now() + 3000, failure };
+                    break;
+                }
                 if (canCommit() && (['rate-limit', 'timeout', 'network', 'response'].includes(failure.kind)
                     || failure.status >= 500 && failure.status < 600 || failure.apiCode >= 500 && failure.apiCode < 600)) {
                     const wait = failure.kind === 'rate-limit' && Number.isSafeInteger(e.retryAfterMs) && e.retryAfterMs >= 0 ? e.retryAfterMs : MATCH_FAILURE_COOLDOWN_MS;
                     matchFailures.delete(failureKey);
-                    matchFailures.set(failureKey, { until: Date.now() + wait, failure });
+                    matchFailures.set(failureKey, { until: Date.now() + wait, failure, complete: complete || (grouped && !!recovery) });
                     while (matchFailures.size > NETEASE_RESOLVED_AUDIO_CACHE_MAX_ENTRIES) matchFailures.delete(matchFailures.keys().next().value);
+                    if (failure.kind === 'rate-limit') {
+                        const until = Date.now() + Math.min(wait, 5 * 60_000);
+                        matchThrottle = { endpoint, until: Math.max(until, matchThrottle?.endpoint === endpoint ? matchThrottle.until : 0) };
+                    }
                 }
+                if (complete || failure.kind === 'rate-limit') break;
             }
         }
 

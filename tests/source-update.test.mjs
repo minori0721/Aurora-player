@@ -19,6 +19,18 @@ const rows = (source, format, extra = {}) => Array.from({ length: 3 }, (_, i) =>
     ok: true, format, bits: 16, sampleRate: 44100, elapsedMs: 500, ...extra }));
 const json = data => new Response(JSON.stringify(data));
 
+test('match diagnostics keep only bounded known reasons from failed responses', async () => {
+    for (const [reason, expected] of [['no_match', 'NO_MATCH'], ['busy', 'BUSY'], ['timeout', 'TIMEOUT'],
+        ['source_error', 'SOURCE_ERROR'], ['circuit_open', 'CIRCUIT_OPEN'], ['rate_limited', 'SOURCE_RATE_LIMITED'],
+        ['unavailable', 'SOURCE_UNAVAILABLE'], ['source_unavailable', 'SOURCE_UNAVAILABLE'],
+        ['private message', 'HTTP_500'], ['x'.repeat(5000), 'HTTP_500']]) {
+        const row = await probeSource({ source: 'a', sample: { id: 1 }, apiBase: 'https://test.example',
+            fetchImpl: async () => new Response(JSON.stringify({ reason, msg: 'private message' }), { status: 500 }) });
+        assert.equal(row.reason, expected);
+        assert.ok(!JSON.stringify(row).includes('private message'));
+    }
+});
+
 function flacHeader(rate = 44100, bits = 16, seconds = 100) {
     const bytes = new Uint8Array(42);
     bytes.set([102, 76, 97, 67, 128, 0, 0, 34]);
@@ -92,7 +104,8 @@ function network() {
         const url = new URL(raw); calls.push({ url, options });
         assert.equal(options.headers?.Authorization, undefined);
         assert.equal(options.headers?.Cookie, undefined);
-        if (url.pathname.endsWith('/sources.yaml')) return new Response('newflac: https://test.invalid/{id}');
+        if (url.pathname.endsWith('/sources.yaml')) return new Response('community: https://test.invalid/{id}');
+        if (url.pathname.includes('/vendor/')) return json(['msls', 'ddyr', 'newflac'].map(name => ({ type: 'file', name: name + '.js' })));
         if (url.hostname === 'api.github.com') return json(['msls', 'ddyr'].map(name => ({ type: 'file', name: `${name}.js` })));
         assert.equal(options.credentials, 'omit');
         if (url.pathname === '/song/detail') return json({ songs: samples.map(sample => ({ id: sample.id, fee: 1, dt: 100000 })) });

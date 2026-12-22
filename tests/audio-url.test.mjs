@@ -239,6 +239,131 @@ test('a cooling source does not block later sources or change their configured o
     assert.deepEqual(f.matchCalls.map(call => call.url.searchParams.get('source')), ['bikonoo', 'msls']);
 });
 
+test('batch progress avoids replays and reports the actual winning source', async t => {
+    const f = fixture(t);
+    const [first, second] = MATCH_SOURCE_ORDERS.lossless;
+    f.state.handler = () => response({ code: 200, data: 'https://cdn.test/second.mp3',
+        source: second, attempted: [first, second], complete: false });
+    const result = await f.match(manual, 'lossless');
+    assert.equal(result.source, second);
+    assert.equal(f.matchCalls.length, 1);
+    assert.equal(f.matchCalls[0].url.searchParams.get('source'), first);
+    assert.equal(f.matchCalls[0].url.searchParams.get('cascade').split(',')[0], second);
+});
+
+test('a completed batch miss stops; legacy APIs still fall back in order', async t => {
+    const f = fixture(t);
+    f.state.handler = () => response({ code: 500, data: [], attempted: ['msls'], complete: true });
+    assert.equal((await f.match(manual, 'balanced')).audioUrl, '');
+    await f.match(idle, 'balanced');
+    assert.equal(f.matchCalls.length, 1);
+    f.state.handler = url => url.searchParams.get('source') ? response({}, 500) : good();
+    assert.equal((await f.match(manual, 'balanced', 2)).source, 'auto');
+    assert.deepEqual(f.matchCalls.slice(1).map(x => x.url.searchParams.get('source')), MATCH_SOURCE_ORDERS.balanced);
+});
+
+test('an HTML gateway stops the batch, pauses prefetch and permits a manual retry', async t => {
+    const f = fixture(t);
+    f.state.handler = () => new Response('<html>private-gateway-text</html>');
+    const result = await f.match(manual, 'balanced');
+    assert.equal(result.error.userMessage, '音源服务暂时不可用');
+    assert.doesNotMatch(result.error.message, /private-gateway-text/);
+    await f.match(idle, 'balanced', 2);
+    assert.equal(f.matchCalls.length, 1);
+    f.state.handler = good;
+    assert.ok((await f.match(manual, 'balanced', 2)).audioUrl);
+});
+
+for (const [reason, message] of [['no_match', '暂未找到可播放的音源'], ['rate_limited', '请求过于频繁，请稍后重试'],
+    ['circuit_open', '音源服务暂时不可用'], ['timeout', '音源请求超时，请稍后重试']]) {
+    test('completed batch diagnostics: ' + reason, async t => {
+        const f = fixture(t);
+        f.state.handler = () => response({ code: 500, reason, msg: 'private-text', data: [],
+            attempted: ['one', 'two', '<unsafe>'], complete: true });
+        const { error } = await f.match(manual, 'balanced');
+        assert.equal(error.userMessage, message);
+        assert.match(error.message, /批量\[one,two\]/);
+        assert.ok(error.message.includes(reason));
+        assert.doesNotMatch(error.message, /unsafe|private-text/);
+        assert.equal(f.matchCalls.length, 1);
+    });
+}
+
+test('HTTP 500 match reasons are diagnostic, not endpoint failures or raw server text', async t => {
+    const f = fixture(t);
+    const data = { reason: 'no_match', msg: 'private-text' };
+    f.state.handler = () => response(data, 500, { 'content-type': 'application/json', 'content-length': String(JSON.stringify(data).length) });
+    const { error } = await f.match(manual, ['one', 'two']);
+    assert.equal(f.matchCalls.length, 2);
+    assert.equal(error.userMessage, '暂未找到可播放的音源');
+    assert.doesNotMatch(error.message, /private-text/);
+});
+
+const partialTimeout = () => response({ code: 500, reason: 'timeout', complete: false,
+    attempted: MATCH_SOURCE_ORDERS.balanced.slice(0, 2), data: [] });
+
+test('partial timeout preserves two ordered chances then sweeps only untested sources', async t => {
+    const f = fixture(t), order = MATCH_SOURCE_ORDERS.balanced;
+    f.state.handler = url => url.searchParams.has('cascade') ? partialTimeout()
+        : url.searchParams.has('source') ? response({}, 500) : good();
+    const result = await f.match(manual, 'balanced');
+    assert.ok(result.audioUrl);
+    assert.deepEqual(f.matchCalls.map(c => c.url.searchParams.get('source')), [order[0], order[2], order[3], null]);
+    assert.equal(f.matchCalls.at(-1).url.searchParams.get('skip'), order.slice(0, 4).join(','));
+});
+
+test('recovery shares a single clock, not a fresh timeout per source', async t => {
+    const f = fixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    f.state.handler = url => {
+        if (url.searchParams.has('cascade')) return partialTimeout();
+        if (f.matchCalls.length === 2) { f.state.now += 12000; return response({}, 500); }
+        return new Promise(() => {});
+    };
+    const pending = f.match(manual, 'balanced');
+    for (let i = 0; i < 15; i++) await settle();
+    t.mock.timers.tick(4000);
+    assert.equal((await pending).error.userMessage, '音源请求超时，请稍后重试');
+    assert.equal(f.matchCalls.length, 3);
+});
+
+test('switching tracks cancels the active recovery without starting the sweep', async t => {
+    const f = fixture(t), controller = new AbortController();
+    f.state.handler = url => url.searchParams.has('cascade') ? partialTimeout() : new Promise(() => {});
+    const pending = f.match({signal: controller.signal}, 'balanced');
+    for (let i = 0; i < 15; i++) await settle();
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(f.matchCalls.length, 2);
+});
+
+test('gateway outages stop batch retries and pause only background matching', async t => {
+    const f = fixture(t);
+    f.state.handler = () => response({}, 503);
+    await f.match(idle, 'balanced');
+    await f.match(idle, 'balanced', 2);
+    assert.equal(f.matchCalls.length, 1);
+    f.state.now += 3001;
+    await f.match(idle, 'balanced', 2);
+    assert.equal(f.matchCalls.length, 2);
+    f.state.handler = good;
+    assert.ok((await f.match(manual, 'balanced')).audioUrl);
+    assert.ok((await f.match(idle, 'balanced', 3)).audioUrl);
+});
+
+test('HTTP 429 stops the match endpoint across songs without blocking official playback', async t => {
+    const f = fixture(t);
+    f.state.handler = () => response({}, 429, { 'Retry-After': '3' });
+    await f.match(manual, 'balanced');
+    await f.match(manual, 'balanced', 2);
+    assert.equal(f.matchCalls.length, 1);
+    f.state.handler = () => response({ code: 200, data: [{ url: 'https://cdn.test/direct.mp3' }] });
+    assert.equal((await f.resolve()).usedMatch, false);
+    f.state.now += 3001;
+    f.state.handler = good;
+    assert.ok((await f.match(manual, 'balanced', 2)).audioUrl);
+});
+
 for (const retryAfter of ['90', new Date(2_000_000 + 90_000).toUTCString()]) {
     test(`429 preserves Retry-After for background and manual attempts (${retryAfter})`, async t => {
         const f = fixture(t); f.state.handler = () => response({}, 429, { 'Retry-After': retryAfter });

@@ -1,8 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { parse } from 'yaml';
 
 const read = name => fs.readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+
+test('community watch restores its own default-branch cursor and saves partial progress', async () => {
+    const { jobs: { monitor } } = parse(await read('api-community'));
+    assert.deepEqual(monitor.permissions, { contents: 'read', actions: 'read', issues: 'write' });
+    assert.match(monitor.if, /repository.default_branch/);
+    const [restore, check, save] = monitor.steps.slice(-3);
+    assert.match(restore.run, /--workflow api-community.yml --branch "\$GITHUB_REF_NAME"/);
+    assert.match(restore.run, /--name api-community-cursor/);
+    assert.equal(save.with.name, 'api-community-cursor');
+    assert.equal(save.with.path, check.env.COMMUNITY_CHECKPOINT);
+    assert.match(save.if, /always\(\)/);
+});
 
 test('Check gates Pages and Release on the same verified artifact', async () => {
     const check = await read('check');
@@ -35,7 +48,7 @@ test('deployment consumers download this run artifact without rebuilding or retr
 });
 
 test('all third-party Actions stay pinned and builds do not hold deployment permissions', async () => {
-    for (const name of ['check', 'pages', 'release', 'match-sources']) {
+    for (const name of ['check', 'pages', 'release', 'match-sources', 'api-health', 'api-community']) {
         const text = await read(name);
         for (const [, target] of text.matchAll(/uses: ([^\s]+)/g)) {
             if (!target.startsWith('./')) assert.match(target, /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);
@@ -64,6 +77,7 @@ test('daily observations feed Monday aggregation before a narrowly scoped source
     const summary = text.slice(text.indexOf('\n  summarize:'), text.indexOf('\n  propose:'));
     assert.match(summary, /needs.sample.outputs.weekly == 'true'/);
     assert.match(summary, /npm run sources:weekly/);
+    assert.ok(summary.includes('title: ${{ steps.weekly.outputs.title }}'));
     assert.match(summary, /actions: read/);
     assert.match(summary, /GH_TOKEN: \$\{\{ github.token \}\}/);
     assert.match(summary, /npm run check/); assert.match(summary, /npm test/); assert.match(summary, /npm run build/);
@@ -74,6 +88,7 @@ test('daily observations feed Monday aggregation before a narrowly scoped source
     assert.match(proposal, /needs.summarize.outputs.status == 'ready'/);
     assert.match(proposal, /add-paths: src\/netease\/match-sources.js/);
     assert.match(proposal, /branch: automation\/match-sources/);
+    assert.ok(proposal.includes('title: ${{ needs.summarize.outputs.title }}'));
     assert.doesNotMatch(proposal, /npm ci|npm test|sources:audit|gh pr merge/);
     assert.equal([...text.matchAll(/persist-credentials: false/g)].length, 3);
 });

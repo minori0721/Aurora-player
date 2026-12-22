@@ -74,7 +74,7 @@ Vercel 默认使用 `https://proxy.minori0721.dpdns.org` 中转设备下载，�
 
 | 名称 | 用途 |
 | --- | --- |
-| `API_BASE_URL` | 兼容网易云 API 的 HTTPS 服务地址 |
+| `API_BASE_URL` | 兼容网易云 API 的 HTTPS 服务地址，未指定时使用 `https://musicproxy.moerika.com` |
 | `DOWNLOAD_PROXY_URL` | 自定义下载代理的完整入口地址，包含所需路径；留空使用平台默认值 |
 
 在 Cloudflare 填构建变量，在 Vercel 填对应环境的变量；GitHub Pages 和自动 Release 使用仓库 `Settings → Secrets and variables → Actions → Variables` 中的同名变量。
@@ -96,7 +96,9 @@ Vercel 默认使用 `https://proxy.minori0721.dpdns.org` 中转设备下载，�
 
 ## 部署后端 API
 
-播放器使用兼容 [NeteaseCloudMusicApiEnhanced](https://github.com/neteasecloudmusicapienhanced/api-enhanced/) 的接口，本项目使用的 Fork 是 [minori0721/api-enhanced](https://github.com/minori0721/api-enhanced)。API 后端与静态播放器分别部署，通过 `API_BASE_URL` 连接。
+播放器与 [minori0721/api-enhanced](https://github.com/minori0721/api-enhanced) 分别部署，通过 `API_BASE_URL` 连接。自部署时建议先更新 API，验证搜索、播放地址和歌词，再构建播放器。使用已有兼容 API 无需更换地址：服务端忽略 `cascade` 且只返回单源结果时，播放器继续逐源匹配。
+
+音源日检和公开 API 健康检查可用仓库变量 `SOURCE_CHECK_API_URL` 指向另一个测试服务；未设置时依次使用 `API_BASE_URL` 和构建默认值。不需要向播放器或工作流提供账号凭据。维护任务的运行时间、告警与人工合并规则见 [源码结构与发布](architecture.md)。
 
 推荐使用 Vercel 配合自定义域名：
 

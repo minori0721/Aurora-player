@@ -330,8 +330,14 @@ export function createOnlinePlayback({
                 return;
             }
             debugService.log('播放失败：' + e.message, 'error');
-            lyricsService.showLyricStatus(e?.message || String(e));
-            playbackService.setPlaybackStatus('error', { error: e?.message || String(e) });
+            const message = e.userMessage || (e.code === 'AUDIO_URL_UNAVAILABLE' ? '音源服务暂时不可用'
+                : e.status === 429 ? '请求过于频繁，请稍后重试'
+                : e.timeout || e.name === 'TimeoutError' ? '音源请求超时，请稍后重试'
+                : e.name === 'SyntaxError' || e.status >= 500 ? '音源服务暂时不可用'
+                : e.name === 'TypeError' && /fetch|network/i.test(e.message) ? '网络连接异常'
+                : e.message || String(e));
+            lyricsService.showLyricStatus(message);
+            playbackService.setPlaybackStatus('error', { error: message });
         } finally {
             playbackService.releaseLoadRequest(controller);
             playbackService.releasePlaybackLoad(load);

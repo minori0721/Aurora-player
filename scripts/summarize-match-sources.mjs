@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sourceDay, renderSourceCatalog } from './update-match-sources.mjs';
-import { validateSourceSnapshot, planWeeklySourceUpdate, formatWeeklySourceReport } from './source-history.mjs';
+import { validateSourceSnapshot, planWeeklySourceUpdate, formatWeeklySourceReport, weeklyTitle } from './source-history.mjs';
 
 const execute = promisify(execFile);
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -66,14 +66,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         result = planWeeklySourceUpdate(records, { now, apiHost: current.apiHost, origin: current.origin });
     } catch {
         // Failed history reads are not evidence that an audio source has failed.
-        result = { status: 'inconclusive', reason: 'HISTORY_UNAVAILABLE', changed: false, days: 0, history: [], metrics: [] };
+        result = { ...planWeeklySourceUpdate([], { now }), reason: 'HISTORY_UNAVAILABLE' };
     }
     const report = formatWeeklySourceReport(result);
     await fs.writeFile(path.join(OUTPUT, 'report.md'), report);
     await fs.writeFile(path.join(OUTPUT, 'report.json'), JSON.stringify(result, null, 2) + '\n');
     if (result.status === 'ready') await fs.writeFile(path.join(OUTPUT, 'match-sources.js'), renderSourceCatalog(result.orders));
     else await fs.rm(path.join(OUTPUT, 'match-sources.js'), { force: true });
-    if (process.env.GITHUB_OUTPUT) await fs.appendFile(process.env.GITHUB_OUTPUT, `status=${result.status}\nchanged=${!!result.changed}\n`);
+    if (process.env.GITHUB_OUTPUT) await fs.appendFile(process.env.GITHUB_OUTPUT,
+        `status=${result.status}\nchanged=${!!result.changed}\ntitle=${weeklyTitle(result)}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, report);
     console.log(report);
     if (result.status !== 'ready') process.exitCode = 2;

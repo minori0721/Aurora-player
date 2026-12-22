@@ -1,0 +1,144 @@
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { parse } from 'yaml';
+import { findThread, githubRequest, syncThread } from './maintenance-issue.mjs';
+
+const marker = '<!-- aurora-community-watch -->';
+const mfc = 'MFC-Creations/NeteaseCloudMusicApi';
+const npmPackages = ['NeteaseCloudMusicApi', '@neteasecloudmusicapienhanced/unblockmusic-utils'];
+const baseline = { sha: 'eca6c3f427c17b8841ba12b72e832ce7324d9af5', release: 'v4.42.1',
+    npm: ['4.34.1', '1.0.1'], alerts: [] };
+const used = new Set(`album album_detail_dynamic album_sub artist_album artist_detail artist_detail_dynamic
+artist_mv artist_songs artist_sub artist_top_song artists captcha_sent_v1 cloud_import cloud_match
+cloud_upload_complete cloud_upload_token cloudsearch login_cellphone login_qr_check login_qr_create
+login_qr_key login_status lyric_new playlist_detail playlist_track_all playlist_tracks search search_match
+song_detail song_download_url_v1 song_like song_like_check song_music_detail song_url_match song_url_v1
+user_cloud user_cloud_detail user_detail user_playlist vip_info`.split(/\s+/));
+const version = /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+const sha = /^[0-9a-f]{40}$/;
+
+export function classify(files) {
+    const endpoints = new Set(), shared = new Set(), deps = new Set();
+    for (const { filename, previous_filename: previous } of files) {
+        for (const file of [filename, previous].filter(Boolean)) {
+            const name = /^module\/([a-z_0-9]+)\.js$/.exec(file)?.[1];
+            if (used.has(name)) endpoints.add('/' + name.replaceAll('_', '/'));
+            if (/^(?:(?:util|plugins)\/[\w./-]+|(?:server|app|main|index)\.js|vercel\.json)$/.test(file)) shared.add(file);
+            if (['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'Dockerfile'].includes(file)) deps.add(file);
+        }
+    }
+    return [['Aurora 接口', endpoints], ['公共逻辑和部署', shared], ['依赖与构建', deps]]
+        .filter(([, set]) => set.size).map(([label, set]) => label + '：' + [...set].slice(0, 50).join('、'));
+}
+
+async function readJson(url, token) {
+    const headers = { Accept: 'application/json' };
+    if (token && new URL(url).origin === 'https://api.github.com') headers.Authorization = 'Bearer ' + token;
+    const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error(new URL(url).pathname + ': HTTP ' + response.status);
+    return response.json();
+}
+
+async function security(read) {
+    const file = await read('https://api.github.com/repos/minori0721/api-enhanced/contents/pnpm-lock.yaml');
+    const lock = parse(Buffer.from(file.content, 'base64').toString(), { maxAliasCount: 0 });
+    const deps = lock.importers['.'].dependencies;
+    const alerts = [];
+    for (const name of ['axios', 'express', 'express-fileupload', 'node-forge', 'music-metadata', '@unblockneteasemusic/server']) {
+        const current = deps[name]?.version || (name === '@unblockneteasemusic/server'
+            ? Object.keys(lock.packages).find(key => key.startsWith(name + '@'))?.slice(name.length + 1) : null);
+        if (!version.test(current)) throw new Error('Unexpected lock version for ' + name);
+        const list = await read('https://api.github.com/advisories?ecosystem=npm&per_page=100&affects='
+            + encodeURIComponent(name + '@' + current));
+        for (const item of list) {
+            if (['critical', 'high', 'medium'].includes(item.severity) && /^GHSA-[\w-]+$/.test(item.ghsa_id)) {
+                alerts.push(name + '@' + current + ' ' + item.severity + ' [' + item.ghsa_id + '](https://github.com/advisories/' + item.ghsa_id + ')');
+            }
+        }
+    }
+    return alerts.sort();
+}
+
+export async function community(previous = baseline, read = readJson) {
+    const base = 'https://api.github.com/repos/' + mfc;
+    const results = await Promise.allSettled([
+        read(base + '/commits/main'), read(base + '/releases/latest'),
+        ...npmPackages.map(name => read('https://registry.npmjs.org/' + name.replace('/', '%2f') + '/latest')),
+        security(read)
+    ]);
+    const unavailable = [];
+    function field(index, key, pattern, label, fallback) {
+        const value = results[index].value?.[key];
+        if (typeof value === 'string' && pattern.test(value)) return value;
+        unavailable.push(label);
+        return fallback;
+    }
+    const securityOk = results[4].status === 'fulfilled';
+    if (!securityOk) unavailable.push('依赖公告');
+    const alerts = securityOk ? results[4].value : previous.alerts;
+    const next = { sha: field(0, 'sha', sha, 'MFC 提交', previous.sha),
+        release: field(1, 'tag_name', version, 'MFC 发布', previous.release),
+        npm: npmPackages.map((name, i) => field(2 + i, 'version', version, name, previous.npm[i])), alerts };
+    if (!sha.test(previous.sha)) throw new Error('Invalid previous revision');
+    const notes = [];
+    if (previous.sha !== next.sha) {
+        const range = previous.sha + '...' + next.sha;
+        try {
+            const diff = await read(base + '/compare/' + range);
+            const groups = classify(diff.files);
+            if (diff.status !== 'ahead' || diff.files.length >= 300) groups.push('分支历史变化或文件列表达到上限，请人工核对。');
+            if (groups.length) notes.push('[MFC 提交差异](https://github.com/' + mfc + '/compare/' + range + ')', ...groups);
+        } catch {
+            unavailable.push('MFC 差异');
+            next.sha = previous.sha;
+        }
+    }
+    if (previous.release !== next.release) notes.push('[MFC 正式版 ' + next.release + '](https://github.com/' + mfc + '/releases)');
+    next.npm.forEach((v, i) => {
+        if (previous.npm[i] !== v) notes.push('[' + npmPackages[i] + ' ' + v + '](https://www.npmjs.com/package/' + npmPackages[i] + '/v/' + v + ')');
+    });
+    const actionable = notes.length > 0 || alerts.some(alert => !previous.alerts.includes(alert));
+    const changes = actionable || alerts.length !== previous.alerts.length;
+    if (securityOk && alerts.length) notes.push('API 锁文件对应的中高危公告（需核对实际影响）：', ...alerts);
+    else if (securityOk && previous.alerts.length) notes.push('上次记录的依赖告警已清除。');
+    if (unavailable.length) notes.push('本次未能核对：' + unavailable.join('、'));
+    return { changes, actionable, next, unavailable, report: ['## API 社区跟踪', ...(notes.length ? notes : ['本周无相关变化。'])].join('\n\n') };
+}
+
+export async function watch(request, read, checkpoint) {
+    const current = request ? await findThread(request, marker) : undefined;
+    const saved = current?.body.match(/<!-- state:([A-Za-z0-9+/=]+) -->/);
+    const previous = saved ? JSON.parse(Buffer.from(saved[1], 'base64').toString()) : baseline;
+    // A silent week advances the comparison without rewriting the last notification.
+    // Ignore stale checkpoints if a newer issue update has already moved the base.
+    const resume = checkpoint?.base === previous.sha && typeof checkpoint.sha === 'string' && sha.test(checkpoint.sha);
+    const result = await community(resume ? { ...previous, sha: checkpoint.sha } : previous, read);
+    if (result.changes && request) {
+        const state = Buffer.from(JSON.stringify(result.next)).toString('base64');
+        const body = [marker, result.report, '<!-- state:' + state + ' -->'].join('\n\n');
+        const status = result.actionable ? 'open' : current?.state;
+        await syncThread(request, current, 'API 社区更新与依赖提醒', body, status);
+    }
+    result.checkpoint = { base: result.changes ? result.next.sha : previous.sha, sha: result.next.sha };
+    return result;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    const { GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY } = process.env;
+    const notify = process.argv.includes('--notify');
+    const file = process.env.COMMUNITY_CHECKPOINT;
+    let checkpoint;
+    if (file) {
+        try {
+            checkpoint = JSON.parse(await readFile(file, 'utf8'));
+        } catch (error) {
+            if (error.code !== 'ENOENT') console.warn('无法读取比较进度，沿用上次报告版本。');
+        }
+    }
+    const result = await watch(notify && githubRequest(GITHUB_REPOSITORY, GITHUB_TOKEN),
+        url => readJson(url, GITHUB_TOKEN), checkpoint);
+    if (file) await writeFile(file, JSON.stringify(result.checkpoint));
+    console.log(result.report);
+    if (result.unavailable.length) process.exitCode = 1;
+    if (GITHUB_STEP_SUMMARY) await appendFile(GITHUB_STEP_SUMMARY, result.report + '\n');
+}

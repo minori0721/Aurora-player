@@ -56,6 +56,7 @@ jobs:
       actions: read
     outputs:
       status: ${{ steps.weekly.outputs.status }}
+      title: ${{ steps.weekly.outputs.title }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,5 +124,5 @@ jobs:
           delete-branch: true
           add-paths: src/netease/match-sources.js
           commit-message: 'chore: update verified music sources'
-          title: 'chore: 更新音源目录与优先级'
+          title: ${{ needs.summarize.outputs.title }}
           body-path: work/match-sources-weekly/report.md

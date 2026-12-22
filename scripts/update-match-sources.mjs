@@ -35,7 +35,8 @@ const PROFILES = ['balanced', 'lossless', 'hires'];
 const MAX_SOURCES = 12;
 const DEFAULT_ORIGIN = 'https://music.moerika.com';
 const fail = code => Object.assign(new Error(code), { code });
-const errorCode = error => typeof error.code === 'string' ? error.code
+const errorCode = error => error.name === 'TimeoutError' ? 'TIMEOUT'
+    : typeof error.code === 'string' ? error.code
     : typeof error.cause?.code === 'string' ? error.cause.code : error.name;
 
 function publicUrl(raw) {
@@ -63,10 +64,29 @@ async function limitedBody(response, limit) {
     } finally { await reader.cancel().catch(() => {}); }
 }
 
+const matchReasons = new Map([
+    ['no_match', 'NO_MATCH'], ['source_error', 'SOURCE_ERROR'], ['source_unavailable', 'SOURCE_UNAVAILABLE'],
+    ['timeout', 'TIMEOUT'], ['unknown_source', 'UNKNOWN_SOURCE'], ['busy', 'BUSY'],
+    ['circuit_open', 'CIRCUIT_OPEN'], ['cancelled', 'CANCELLED'], ['rate_limited', 'SOURCE_RATE_LIMITED'],
+    ['internal_error', 'API_INTERNAL_ERROR'], ['unavailable', 'SOURCE_UNAVAILABLE']
+]);
+const unmeasured = new Set(['BUSY', 'CIRCUIT_OPEN', 'CANCELLED', 'SOURCE_RATE_LIMITED',
+    'API_INTERNAL_ERROR', 'API_RATE_LIMITED', 'HTTP_502', 'HTTP_503', 'HTTP_504']);
+export const isMeasured = row => row.ok || !unmeasured.has(row.reason);
+
 async function apiJson(fetchImpl, base, endpoint, params) {
     const url = new URL(base.replace(/\/+$/, '') + endpoint);
     url.search = new URLSearchParams({ ...params, randomCNIP: 'true' });
     const response = await fetchImpl(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000) });
+    if (response.status === 500 && endpoint === '/song/url/match') {
+        // Older deployments send arbitrary HTML/JSON. Never record the body or message.
+        let reason;
+        try {
+            const bytes = await limitedBody(response, 4096);
+            reason = JSON.parse(new TextDecoder().decode(bytes))?.reason;
+        } catch { /* Unclassified legacy 500. */ }
+        throw fail(matchReasons.get(reason) || 'HTTP_500');
+    }
     if (!response.ok) {
         await response.body?.cancel();
         throw fail(response.status === 429 ? 'API_RATE_LIMITED' : `HTTP_${response.status}`);
@@ -112,7 +132,7 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
     try {
         const json = await apiJson(fetchImpl, apiBase, '/song/url/match', { id: String(sample.id), source });
         if (json.code === 429) throw fail('API_RATE_LIMITED');
-        if (json.code !== 200 || typeof json.data !== 'string' || !json.data) throw fail('NO_LINK');
+        if (json.code !== 200 || typeof json.data !== 'string' || !json.data) throw fail(matchReasons.get(json.reason) || 'NO_LINK');
         if (/\/(?:jd-)?musicrep-ts\//i.test(json.data)) throw fail('TRIAL_LINK');
         let size = 0, visible = true;
         const read = start => audioHeader(fetchImpl, json.data, start, (value, exposed) => {
@@ -164,7 +184,7 @@ export const canSample = row => row.ok && row.format === 'mp3' && row.mode === '
     && row.rangeOk === true && row.bitrateKbps > 0 && row.bitrateKbps <= 320;
 
 export function formatSampleMetrics(metrics) {
-    const lines = ['', '| 来源 | MP3 kbps / 模式、FLAC Hz / bit | 可取样 / 检测 | 播放 P95 (ms) | 分段 P95 (ms) |',
+    const lines = ['', '| 来源 | MP3 kbps / 模式、FLAC Hz / bit | 可取样 / 检测 | 成功探测 P95 (ms) | 分段 P95 (ms) |',
         '| --- | --- | ---: | ---: | ---: |'];
     for (const item of metrics) {
         const formats = Object.entries(item.formats).map(([name, n]) => name + ' × ' + n).join('，');
@@ -173,10 +193,47 @@ export function formatSampleMetrics(metrics) {
     return lines;
 }
 
+export function failureReason(reason) {
+    if (reason === 'TimeoutError' || reason === 'ETIMEDOUT' || /^UND_ERR_\w+_TIMEOUT$/.test(reason)) return 'TIMEOUT';
+    return typeof reason === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(reason) ? reason : 'PROBE_FAILED';
+}
+
+export function formatFailures(metrics) {
+    const failed = metrics.filter(item => item.failures);
+    const skipped = metrics.filter(item => item.skipped);
+    const lines = [];
+    if (skipped.length) {
+        lines.push('', '### 未完成探测（不计入命中率和失败日）', '');
+        for (const item of skipped) lines.push(`- ${item.source}：` + Object.entries(item.skippedReasons)
+            .map(([reason, n]) => `${reason} × ${n}`).join('，'));
+    }
+    if (!failed.length) return lines;
+    lines.push('', '### 失败成本', '', 'NO_MATCH 表示单曲无结果；SOURCE_ERROR、SOURCE_UNAVAILABLE 和 TIMEOUT 表示请求故障；HTTP_500 为未分类错误。', '',
+        '| 来源 | 失败/检测 | 超时/检测 | 失败均值 | 失败 P95 | 原因（次数） |',
+        '| --- | ---: | ---: | ---: | ---: | --- |');
+    for (const item of failed) {
+        const reasons = Object.entries(item.failureReasons).map(([reason, count]) => `${reason} × ${count}`).join('，');
+        lines.push(`| ${item.source} | ${item.failures}/${item.attempts} | ${item.timeouts}/${item.attempts} (${(100 * item.timeouts / item.attempts).toFixed(1)}%) | ${item.failureMeanMs} ms | ${item.failureP95Ms} ms | ${reasons} |`);
+    }
+    return lines;
+}
+
 export function summarizeSources(available, rows) {
     return available.map(source => {
-        const attempts = rows.filter(row => row.source === source);
+        const probes = rows.filter(row => row.source === source);
+        const attempts = probes.filter(isMeasured);
+        const skippedReasons = Object.create(null);
+        for (const row of probes) {
+            if (!isMeasured(row)) skippedReasons[row.reason] = (skippedReasons[row.reason] || 0) + 1;
+        }
         const successes = attempts.filter(row => row.ok);
+        const failures = attempts.filter(row => !row.ok);
+        const failureReasons = Object.create(null);
+        for (const row of failures) {
+            const reason = failureReason(row.reason);
+            failureReasons[reason] = (failureReasons[reason] || 0) + 1;
+        }
+        const failedTimes = failures.map(row => row.elapsedMs);
         const times = successes.map(row => row.elapsedMs).sort((a, b) => a - b);
         const middle = Math.floor(times.length / 2);
         const medianMs = !times.length ? null : times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2;
@@ -190,6 +247,10 @@ export function summarizeSources(available, rows) {
         return { source, formats, p95Ms: p95(times), sampleable: successes.filter(canSample).length,
             rangeP95Ms: p95(successes.filter(canSample).map(row => row.rangeMs).filter(Number.isFinite)),
             attempts: attempts.length, successes: successes.length,
+            skipped: probes.length - attempts.length, skippedReasons,
+            failures: failures.length, failureReasons, timeouts: failureReasons.TIMEOUT || 0,
+            failureMeanMs: failures.length ? Math.round(failedTimes.reduce((a, b) => a + b, 0) / failures.length) : null,
+            failureP95Ms: p95(failedTimes),
             mp3: successes.filter(row => row.format === 'mp3').length,
             flac: successes.filter(row => row.format === 'flac').length,
             hires: successes.filter(highPrecision).length,
@@ -280,8 +341,11 @@ export function formatSourceReport(result, { daily = false } = {}) {
     if (result.origin) lines.push(`跨域来源：${result.origin}`, '');
     lines.push('| 来源 | 可读且长度匹配 | MP3 | FLAC | 高精度 FLAC | 耗时中位数 |', '| --- | ---: | ---: | ---: | ---: | ---: |');
     for (const item of result.metrics || []) lines.push(`| ${item.source} | ${item.successes}/${item.attempts} | ${item.mp3} | ${item.flac} | ${item.hires} | ${item.medianMs === null ? '-' : `${item.medianMs}ms`} |`);
-    lines.push(...formatSampleMetrics(result.metrics || []));
-    if (result.directory?.missing.length) lines.push('', `上游目录缺少，继续检测：${result.directory.missing.join('、')}`);
+    lines.push(...formatFailures(result.metrics || []), ...formatSampleMetrics(result.metrics || []));
+    if (result.directory?.fallback) lines.push('', '自有目录不可用，按已配置名单检测，暂停增删。');
+    if (result.directory?.missing.length) lines.push('', `自有目录缺少，继续检测：${result.directory.missing.join('、')}`);
+    if (result.directory?.communityUnavailable) lines.push('', '社区目录不可用，跳过社区对比。');
+    else if (result.directory?.communityOnly?.length) lines.push('', '社区候选（仅供参考）：' + result.directory.communityOnly.join('、'));
     if (result.samples) lines.push('', `样本：${result.samples.map(sample => `${sample.name}（${sample.id}）`).join('、')}`);
     if (!daily && result.status === 'ready') {
         lines.push('', '### 建议顺序', '');
