@@ -22,6 +22,18 @@
 <body id="body">
 
     <div id="debug-console"><div>> 日志已就绪。</div></div>
+    <dialog id="preset-dialog" aria-labelledby="preset-title">
+        <form method="dialog" id="preset-form">
+            <h3 id="preset-title"></h3>
+            <div id="preset-description"></div>
+            <select id="preset-target" aria-label="存档位置"></select>
+            <input id="preset-name" type="text" maxlength="32" autocomplete="off" aria-label="存档名称">
+            <div class="preset-buttons">
+                <button class="glass-btn" type="button" id="preset-cancel">取消</button>
+                <button class="glass-btn" id="preset-submit" type="submit"></button>
+            </div>
+        </form>
+    </dialog>
     <dialog id="queue-replace-dialog" aria-labelledby="queue-replace-title">
         <h3 id="queue-replace-title">切换播放列表？</h3>
         <p>临时待播歌曲将被清空，原播放列表会被替换。</p>
@@ -381,7 +393,9 @@
                 <button class="glass-btn" type="button" data-action="preview-analysis">试听接缝</button>
                 <button class="glass-btn" type="button" id="ana-apply" data-action="apply-analysis" disabled>应用</button>
                 <button class="glass-btn" type="button" id="ana-restore" data-action="restore-analysis" disabled>还原</button>
+                <button class="glass-btn" type="button" id="ana-save" title="保存候选到循环存档" aria-label="保存候选到循环存档" disabled><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2zM12 7v6M9 10h6"/></svg></button>
             </div>
+            <div id="ana-save-status" role="status"></div>
         </div>
         <button class="glass-btn big-btn" data-action="export-sli" style="margin-top:8px; background:#27ae60;">💾 导出 .sli 文件</button>
         <div id="ana-msg" role="status" style="font-size:0.75rem; text-align:center; min-height:1.2em; margin-top:5px;"></div>
@@ -404,7 +418,15 @@
             <button class="glass-btn" style="flex:1; justify-content:center;" data-action="set-loop" data-point="a">Set A</button>
             <button class="glass-btn" style="flex:1; justify-content:center;" data-action="set-loop" data-point="b">Set B</button>
         </div>
-        <div id="loop-msg" style="font-size:0.7rem; color:green; height:15px; text-align:right;"></div>
+        <div id="loop-msg" role="status"></div>
+        <div class="loop-presets">
+            <div class="preset-header">
+                <button id="preset-toggle" aria-expanded="true" aria-controls="preset-list"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>循环存档 <small id="preset-count"></small></button>
+                <button id="preset-save" title="保存当前区间" disabled><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>保存</button>
+            </div>
+            <div id="preset-status" role="status"></div>
+            <div id="preset-list"></div>
+        </div>
         </div>
     </div>
 

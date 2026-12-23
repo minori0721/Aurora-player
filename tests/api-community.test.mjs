@@ -86,6 +86,26 @@ test('a closed issue stays closed on partial or full recovery, but reopens on ne
     assert.deepEqual(f.writes.map(write => write[2]), [undefined, 'closed', 'closed', 'open']);
 });
 
+test('withdrawn advisories neither trigger a notification nor hide remaining alerts', async () => {
+    const f = fixture();
+    const withdrawn = { severity: 'high', ghsa_id: 'GHSA-duplicate', withdrawn_at: '2026-12-22T00:00:00Z' };
+    f.alerts = [withdrawn];
+    assert.equal((await watch(f.request, f.read)).changes, false);
+    assert.deepEqual(f.writes, []);
+
+    f.alerts.push({ severity: 'high', ghsa_id: 'GHSA-active', withdrawn_at: null });
+    const active = await watch(f.request, f.read);
+    assert.match(active.report, /GHSA-active/);
+    assert.doesNotMatch(active.report, /GHSA-duplicate/);
+    assert.equal(active.next.alerts.length, 1);
+    f.close();
+    f.alerts[1].withdrawn_at = withdrawn.withdrawn_at;
+    const cleared = await watch(f.request, f.read);
+    assert.match(cleared.report, /已清除/);
+    assert.equal((await watch(f.request, f.read)).changes, false);
+    assert.deepEqual(f.writes.map(write => write[2]), [undefined, 'closed']);
+});
+
 test('failed comparisons retain the cursor without suppressing independent alerts', async () => {
     const f = fixture();
     f.broken = true;

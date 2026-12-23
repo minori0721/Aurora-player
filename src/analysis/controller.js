@@ -49,6 +49,7 @@ export function createAnalysis({
 
     function clearAnalysisResult() {
         analysisResult = null;
+        document.getElementById('ana-save-status').textContent = '';
         domService.el.anaResult.hidden = true;
         domService.el.anaDetails.textContent = '';
         domService.el.anaApply.disabled = domService.el.anaRestore.disabled = true;
@@ -418,6 +419,24 @@ export function createAnalysis({
         return true;
     }
 
+    async function previewPreset(point, current) {
+        cancelPreviewTimer();
+        const revision = previewRevision, version = playbackService.transportVersion;
+        if (playbackService.isStreaming) {
+            try {
+                await playbackService.ensureCompleteAudio('循环存档试听');
+                if (revision !== previewRevision || version !== playbackService.transportVersion || !current()) return false;
+                await playbackService.activateCompleteAudio('循环存档试听');
+            } catch (error) {
+                if (current()) debugService.log(error.message, 'warn');
+                return false;
+            }
+        }
+        if (revision !== previewRevision || !current() || !playbackService.startLoopPreview(point.start, point.end)) return false;
+        armPreviewStop(6000);
+        return true;
+    }
+
     // 辅助：试听
     async function previewPoint(type) {
         const t = parseFloat(type==='a' ? domService.el.anaStart.value : domService.el.anaEnd.value);
@@ -448,8 +467,8 @@ export function createAnalysis({
     }
 
     // 导出 .sli 文件
-    function exportSLI() {
-        if (!loopService.loopState.active || loopService.loopState.start >= loopService.loopState.end) {
+    function exportSLI(preset, notify) {
+        if (!preset && (!loopService.loopState.active || loopService.loopState.start >= loopService.loopState.end)) {
             domService.el.anaMsg.textContent = "请先设置有效的循环区间呢！";
             domService.el.anaMsg.style.color = "red";
             return;
@@ -457,12 +476,16 @@ export function createAnalysis({
 
         const rate = parseInt(domService.el.baseRateInput.value) || 44100;
         // SLI格式: From = 结束采样点; To = 开始采样点
-        const fromSamples = Math.round(loopService.loopState.end * rate);
-        const toSamples = Math.round(loopService.loopState.start * rate);
+        const fromSamples = preset?.fromSamples ?? Math.round(loopService.loopState.end * rate);
+        const toSamples = preset?.toSamples ?? Math.round(loopService.loopState.start * rate);
 
         let sliContent;
         try { sliContent = formatSliLoop(fromSamples, toSamples); }
-        catch (error) { domService.el.anaMsg.textContent = error.message; return; }
+        catch (error) {
+            if (notify) notify(error.message);
+            else domService.el.anaMsg.textContent = error.message;
+            return;
+        }
 
         // 创建 Blob 并下载
         const blob = new Blob([sliContent], { type: 'text/plain' });
@@ -479,8 +502,11 @@ export function createAnalysis({
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
 
-        domService.el.anaMsg.textContent = `已导出: ${fileName}.sli`;
-        domService.el.anaMsg.style.color = "#27ae60";
+        if (notify) notify(`已导出: ${fileName}.sli`);
+        else {
+            domService.el.anaMsg.textContent = `已导出: ${fileName}.sli`;
+            domService.el.anaMsg.style.color = "#27ae60";
+        }
         debugService.log(`SLI 已导出：终点 From=${fromSamples}，起点 To=${toSamples}`, 'success');
     }
 
@@ -493,12 +519,17 @@ export function createAnalysis({
         applyAnalysisResult,
         restoreAnalysisResult,
         previewAnalysisResult,
+        previewPreset,
         cancelPreviewTimer,
         cancelLoopAnalysisRun,
         resetLoopAnalysisWorkerAudio,
         initialize() {
             if (initialized) return;
             initialized = true;
+            document.getElementById('ana-save').addEventListener('click', () => {
+                const result = currentAnalysisResult();
+                if (result) loopService.saveCandidate(result);
+            });
             for (const control of [domService.el.anaStart, domService.el.anaEnd, domService.el.anaMode,
                 domService.el.loopStart, domService.el.loopEnd, domService.el.loopEnable, domService.el.baseRateInput]) {
                 control.addEventListener('input', invalidateAnalysisInput);

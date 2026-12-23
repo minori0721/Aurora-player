@@ -184,6 +184,7 @@ export function createOnlinePlayback({
             if (track && !songDetailsService.isReady(track.songData)) track.songData = song;
             playlistViewService.refreshPlaylistItem(queueService.curIdx);
             playlistViewService.ensurePlaylistRenderedAndActive();
+            loopService.loopAudioReady?.(input.audioInfo, input.matchSource);
             playbackService.finishPlaybackLoad(load);
             metadataService.updateMediaSession();
             startLyrics(input.audioInfo, input.matchSource);
@@ -250,6 +251,7 @@ export function createOnlinePlayback({
                 metadataService.setStreamQuality(resolved.audioInfo, resolved.candidates[0]);
             }
             playbackService.finishPlaybackLoad(load);
+            loopService.loopAudioReady?.(resolved.audioInfo, resolved.matchSource);
             metadataService.updateMediaSession();
             startLyrics(resolved.audioInfo, resolved.matchSource);
             prefetchService.prewarmNextNeteaseSongUrl();

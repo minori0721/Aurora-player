@@ -130,6 +130,13 @@ label.advanced-setting { cursor: pointer; }
         grid-template-columns: clamp(320px, calc(40vw + 30px), 450px) minmax(0, 1fr);
     }
     .right-panel { --controls-width: 520px; height: min(100%, 570px); align-self: center; }
+    /* Keep both editors above the transport of the centered, capped right panel. */
+    #loop-panel:not(.bottom-sheet-ready), #analyze-panel {
+        max-height: max(150px, calc(50vh + min(40vh, 285px) - 198px));
+        overscroll-behavior: contain;
+    }
+    #analyze-panel { right: 394px; }
+    :is(#loop-panel, #analyze-panel) :is(.bottom-sheet-body, .bottom-sheet-header) > * { flex-shrink: 0; }
     .track-header { transform: translateY(calc(-1 * var(--track-header-lift, 0px))); }
     .controls-row { max-width: var(--controls-width); gap: clamp(4px, calc((100% - 370px) / 6), 25px); }
     /* Match the playback row's right edge without narrowing the lyrics. */

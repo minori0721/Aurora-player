@@ -8,6 +8,7 @@ export function createQueue({
     dom: domService,
     imports: importsService,
     localPlayback: localPlaybackService,
+    loop: loopService,
     lyrics: lyricsService,
     onlinePlayback: onlinePlaybackService,
     onlinePlaylist: onlinePlaylistService,
@@ -202,6 +203,7 @@ export function createQueue({
         const track = playlist[i];
         syncCurrentTrack();
         const selectionToken = playbackService.beginPlaybackAction();
+        loopService?.selectLoopTrack(track);
         advance = null;
         playlistViewService.ensurePlaylistRenderedAndActive();
 

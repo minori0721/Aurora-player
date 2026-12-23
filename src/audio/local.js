@@ -153,6 +153,7 @@ export function createLocalPlayback({
 
             if(domService.el.artist.textContent === "Loading...") domService.el.artist.textContent = "Ready";
             if (loopService.getLoopEditVersion(track) === loopEditVersion) loopService.applySliLoopForTrack(track, myPlayToken);
+            loopService.loopAudioReady();
             playbackService.finishPlaybackLoad(load);
             metadataService.updateMediaSession();
             if(track.lrcFile) lyricsService.readLrcFile(track.lrcFile, isCurrent, lyricSession);

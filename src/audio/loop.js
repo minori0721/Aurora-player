@@ -1,4 +1,8 @@
+import { createLoopPresets } from './loop-presets.js';
+
 export function createLoop({
+    analysis,
+    cache,
     debug: debugService,
     dom: domService,
     lyrics: lyricsService,
@@ -9,7 +13,7 @@ export function createLoop({
 } = {}) {
     const loopEditVersions = new WeakMap();
 
-    // 网易云歌词搜索开关，默认关闭
+    let presets;
     let loopState = { active: false, start: 0, end: 0, source: null };
     let preparingLoop = false, pendingLoopVersion = 0;
     let preciseInputs = null;
@@ -37,6 +41,18 @@ export function createLoop({
         if (preciseInputs) preciseInputs[point].edited = true;
         configuredInputToken = playbackService._currentPlayActionToken;
         markLoopUserEdit();
+        presets?.refresh();
+    }
+
+    function inputRange() {
+        const start = readLoopInput('start'), end = readLoopInput('end');
+        return validLoopRange(start, end) ? { start, end } : null;
+    }
+
+    function selectLoopTrack(track, idle = false) {
+        resetLoopUI();
+        domService.el.loopStart.value = domService.el.loopEnd.value = '0';
+        return presets?.select(track, idle);
     }
 
     function validLoopRange(start, end) {
@@ -67,6 +83,8 @@ export function createLoop({
         resetLoopUI();
         writeLoopInputs(configuration?.start || 0, configuration?.end || 0);
         loopState = { active: false, start: configuration?.start || 0, end: configuration?.end || 0, source: configuration?.source || null };
+        presets?.remember(configuration);
+        presets?.refresh();
         if (wasActive && playbackService.playbackState.isPlaying) playbackService.startAudio(currentTime);
         prefetchService.prewarmNextNeteaseSongUrl();
         prefetchService.prefetchUpcomingNeteaseDetails();
@@ -170,6 +188,7 @@ export function createLoop({
             loopState = { active: false, start: Number(s) || 0, end: Number(e) || 0, source: null };
             domService.el.loopEnable.checked = false;
             domService.el.loopMsg.textContent = '循环区间无效';
+            presets?.refresh();
             updateLoopMarkers();
             if(previousLoop && playbackService.playbackState.isPlaying) playbackService.startAudio(currentTime);
             prefetchService.prefetchUpcomingNeteaseDetails();
@@ -195,6 +214,8 @@ export function createLoop({
         }
         writeLoopInputs(s, e);
         domService.el.loopEnable.checked = true; loopState = { active: true, start: s, end: e, source };
+        if (source !== 'sli') presets?.remember(loopState);
+        presets?.refresh();
         domService.el.loopMsg.textContent = '';
         updateLoopMarkers();
         if(playbackService.playbackState.isPlaying) playbackService.startAudio(currentTime);
@@ -231,9 +252,26 @@ export function createLoop({
         syncCurrentTrackCompanions,
         applyLoop,
         resetLoopUI,
+        selectLoopTrack,
+        loopAudioReady: (info, source) => presets?.ready(info, source),
+        saveCandidate: candidate => presets?.save(candidate),
         initialize() {
             if (initialized) return;
             initialized = true;
+            if (cache) presets = createLoopPresets({
+                cache, analysis, playback: playbackService, queue: queueService,
+                loop: {
+                    version: getLoopEditVersion,
+                    range: inputRange,
+                    active: () => loopState.active,
+                    rate: () => Number.parseInt(domService.el.baseRateInput.value, 10) || 44100,
+                    enable: point => applyLoop(point.start, point.end, 'preset'),
+                    fill(point, edited) {
+                        if (edited) markLoopUserEdit();
+                        writeLoopInputs(point.start, point.end);
+                    }
+                }
+            });
             domService.el.loopStart.addEventListener('input', () => markLoopInputEdit('start'));
             domService.el.loopEnd.addEventListener('input', () => markLoopInputEdit('end'));
             domService.el.loopEnable.addEventListener('change', e => {
@@ -246,6 +284,7 @@ export function createLoop({
                     const wasActive = !!playbackService.getActiveCustomLoop();
                     loopState.active = false;
                     loopState.source = null;
+                    presets?.refresh();
                     if(wasActive && playbackService.playbackState.isPlaying) playbackService.startAudio(currentTime);
                     updateLoopMarkers();
                     prefetchService.prewarmNextNeteaseSongUrl();

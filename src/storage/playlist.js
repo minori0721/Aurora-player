@@ -12,6 +12,7 @@ export function createPersistence({
     dom: domService,
     imports: importsService,
     lyrics: lyricsService,
+    loop: loopService,
     onlinePlaylist: onlinePlaylistService,
     playback: playbackService,
     playlistView: playlistViewService,
@@ -393,6 +394,7 @@ export function createPersistence({
             playlistViewService.renderPlaylist();
             const currentTrack = queueService.playlist[queueService.curIdx] || queueService.playlist[0];
             if (!currentTrack) return;
+            loopService?.selectLoopTrack(currentTrack, true);
             if (currentTrack.netease) {
                 domService.el.title.textContent = currentTrack.songData?.name || currentTrack.name;
                 contentService.setMainMusicEntityLinks(currentTrack.songData || null);

@@ -51,6 +51,7 @@ async function security(read) {
         const list = await read('https://api.github.com/advisories?ecosystem=npm&per_page=100&affects='
             + encodeURIComponent(name + '@' + current));
         for (const item of list) {
+            if (item.withdrawn_at) continue;
             if (['critical', 'high', 'medium'].includes(item.severity) && /^GHSA-[\w-]+$/.test(item.ghsa_id)) {
                 alerts.push(name + '@' + current + ' ' + item.severity + ' [' + item.ghsa_id + '](https://github.com/advisories/' + item.ghsa_id + ')');
             }
