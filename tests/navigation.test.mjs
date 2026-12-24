@@ -113,6 +113,20 @@ test('closing a direct-link login and reopening restores its source scroll', asy
     assert.equal(f.host.history.state.auroraMusic.scrollTop, 540);
 });
 
+test('artist views, pages and distinct playlist previews have independent browser entries', async t => {
+    const f = fixture(t);
+    for (const [view, page, depth] of [['overview',1,1],['songs',1,2],['songs',2,3],['albums',1,4],['albums',1,4]]) {
+        await f.browser.navigateMusic({ kind: 'artist', id: 12, view, page });
+        assert.equal(f.host.history.state.auroraMusic.depth, depth);
+    }
+    for (const id of [101, 102]) {
+        await f.browser.navigateMusic({ kind: 'playlist-import', id }, { loadingPreview: true });
+        assert.equal(f.host.location.hash, '#music/playlists/import?id=' + id);
+    }
+    assert.equal(f.host.history.state.auroraMusic.depth, 6);
+    assert.equal(f.elements.get('netease-nav-forward').disabled, true);
+});
+
 test('navigation clears old image subscriptions before resuming and closing releases them again', async t => {
     const f = fixture(t);
     await f.browser.renderMusicRoute({ kind: 'album', id: 12 });

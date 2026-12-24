@@ -82,6 +82,7 @@ export function createSongActions({ api, auth, cache, myPlaylists, debug } = {})
 
     function paintButton(button, id, like, staticButton = false) {
         const loggedIn = !!auth.neteaseUser && !!auth.neteaseCookie;
+        if (!like && button.closest?.('.history-row')) button.hidden = !loggedIn;
         const active = like && known(id) === true;
         const busy = pending.has(id) || (like && checks.has(id));
         button.disabled = !id || busy && document.activeElement !== button;

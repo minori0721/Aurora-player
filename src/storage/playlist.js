@@ -2,7 +2,7 @@ import { toHttps } from '../shared/text.js';
 import { createImportPathFields, normalizeImportKey } from '../playlist/paths.js';
 import { positiveMusicInteger } from '../netease/routes.js';
 import { normalizeMusicSong } from '../netease/models.js';
-import { PLAYER_STATE_SCHEMA, createCompactPlaylistState, inferLegacyTitle, normalizePersistedArtist, pickNewestPlaylistState, pickPlaylistSelectedIndex } from './playlist-schema.js';
+import { PLAYER_STATE_SCHEMA, createCompactPlaylistState, inferLegacyTitle, normalizePersistedArtist, pickNewestPlaylistState, pickPlaylistSelectedIndex, storedDuration } from './playlist-schema.js';
 
 export function createPersistence({
     cache: cacheService,
@@ -42,7 +42,12 @@ export function createPersistence({
 
     let playlistStatePending = null;
 
-    let playlistStateWriting = false;
+    let playlistStateWriting = null;
+    let importing = false;
+    let deferredSave = false;
+    let storedPlaylistStamp;
+    const playlistStamp = state => JSON.stringify([state?.listId, state?.revision]);
+    let restored;
 
     let playlistStructureDirty = true;
 
@@ -80,12 +85,13 @@ export function createPersistence({
 
     function serializeNeteaseTrack(track) {
         const song = normalizeMusicSong(track.songData || { id: track.songId, name: track.name });
+        const durationMs = storedDuration(song.durationMs);
         return {
             id: positiveMusicInteger(track.songId || song.id, 0),
             title: String(song.name || track.name || ''),
             displayName: String(track.name || song.name || ''),
             ...(!track.songData ? { detailPending: true } : {}),
-            ...(song.durationMs > 0 ? { durationMs: song.durationMs } : {}),
+            ...(durationMs ? { durationMs } : {}),
             ...(track.detailCheckedAt > 0 ? { detailCheckedAt: track.detailCheckedAt } : {}),
             artists: song.artists.map(normalizePersistedArtist),
             album: {
@@ -218,25 +224,29 @@ export function createPersistence({
 
     function drainPlaylistStateWrites() {
         if (playlistStateWriting) return;
-        playlistStateWriting = true;
-        (async () => {
+        playlistStateWriting = (async () => {
             while (playlistStatePending) {
                 const pending = playlistStatePending;
                 playlistStatePending = null;
                 try {
                     const full = playlistIdbRevision === pending.state.revision ? null : pending.state;
                     if (await persistPlaylistState(full, pending.selection)) {
+                        if (full) storedPlaylistStamp = playlistStamp(full);
                         playlistIdbRevision = pending.state.revision;
                         playlistSelectionIdbRevision = pending.selection.revision;
                     }
                 }
                 catch (error) { console.warn('saveCurrentPlaylist error', error); }
             }
-            playlistStateWriting = false;
+            playlistStateWriting = null;
         })();
     }
 
     function saveCurrentPlaylist() {
+        if (importing) {
+            deferredSave = true;
+            return Promise.resolve(false);
+        }
         const state = buildPlaylistState();
         if (!state) return Promise.resolve(false);
         const base = queueService.basePlaylist;
@@ -258,6 +268,56 @@ export function createPersistence({
         playlistStatePending = { state, selection };
         drainPlaylistStateWrites();
         return Promise.resolve(true);
+    }
+
+    async function backupPlaylist() {
+        await restored;
+        const state = buildPlaylistState();
+        return state && { ...state, selectedIndex: Math.max(0, Math.min(state.tracks.length - 1, queueService.baseCurIdx)) };
+    }
+
+    // Only called after explicit confirmation. Suppress debounced/pagehide writes until reload.
+    async function replaceStoredPlaylist(playlist, commit) {
+        await restored;
+        if (importing) throw new Error('正在恢复歌单');
+        importing = true;
+        deferredSave = false;
+        let conflict = false;
+        try {
+            await playlistStateWriting;
+            const revision = Math.max(Date.now(), playlistStateRevision + 1);
+            const listId = window.crypto?.randomUUID?.() || `import-${revision}`;
+            const state = { ...playlist, schema: PLAYER_STATE_SCHEMA, savedAt: Date.now(), revision, listId };
+            const selection = { listId, revision, contentRevision: revision, selectedIndex: state.selectedIndex };
+            await commit(store => {
+                const read = store.get(PLAYER_STATE_KEY);
+                read.onsuccess = () => {
+                    const previous = read.result;
+                    // A newer tab may have saved before the current wall-clock timestamp.
+                    if (previous?.revision >= revision || scheduledSelection !== selectionStamp()
+                        || (storedPlaylistStamp !== undefined && playlistStamp(previous) !== storedPlaylistStamp)) {
+                        conflict = true;
+                        store.transaction.abort();
+                        return;
+                    }
+                    store.put(selection, PLAYER_SELECTION_KEY);
+                    store.put(pickNewestPlaylistState(state, previous), PLAYER_STATE_KEY);
+                };
+            });
+            writeCompactPlaylistState(state);
+            try { localStorage.setItem(PLAYER_SELECTION_SNAPSHOT_KEY, JSON.stringify(selection)); }
+            catch (error) { console.warn('Playlist selection snapshot failed:', error); }
+        } catch (error) {
+            importing = false;
+            if (conflict) {
+                clearTimeout(playlistStateSaveTimer);
+                playlistStateSaveTimer = null;
+                rememberQueuePosition();
+                throw new Error('本地歌单已变更，未导入。请刷新页面后重新确认');
+            }
+            if (deferredSave) schedulePlaylistStateSave(true);
+            throw error;
+        }
     }
 
     function selectionStamp() {
@@ -324,6 +384,7 @@ export function createPersistence({
                 }))
             };
             if (await cacheService.idbSet(PLAYER_STATE_KEY, state, cacheService.IDB_PLAYER_STORE)) {
+                storedPlaylistStamp = playlistStamp(state);
                 localStorage.removeItem('aurora_saved_playlist');
                 localStorage.removeItem('aurora_saved_index');
             }
@@ -337,6 +398,7 @@ export function createPersistence({
     async function restoreSavedPlaylist() {
         try {
             const { state: idbState, selection: idbSelection } = await readPlaylistIdbState();
+            storedPlaylistStamp = playlistStamp(idbState);
             const compactState = readCompactPlaylistState();
             const state = pickNewestPlaylistState(idbState, compactState) || await migrateLegacyPlaylistState();
             if (queueService.playlist.length || state?.schema !== PLAYER_STATE_SCHEMA || !Array.isArray(state.tracks)) return;
@@ -422,6 +484,8 @@ export function createPersistence({
 
     let initialized = false;
     return {
+        backupPlaylist,
+        replaceStoredPlaylist,
         schedulePlaylistTrackSave,
         schedulePlaylistStateSave,
         initialize() {
@@ -438,7 +502,7 @@ export function createPersistence({
                 if (window.document.hidden && playlistStateSaveTimer !== null) flushScheduledSave();
             });
 
-            restoreSavedPlaylist();
+            restored = restoreSavedPlaylist();
         }
     };
 }

@@ -1,4 +1,5 @@
 import { createPlayback } from './audio/playback.js';
+import { createListening } from './playlist/listening.js';
 import { createDownload } from './netease/download.js';
 import { createOnlinePlaylist } from './netease/playlist.js';
 import { createLyrics } from './lyrics/controller.js';
@@ -31,6 +32,7 @@ import { createPersistence } from './storage/playlist.js';
 import { createSongDetails } from './netease/song-details.js';
 import { createSongActions } from './netease/song-actions.js';
 import { createCloud } from './netease/cloud.js';
+import { initializeStoragePanel } from './ui/storage.js';
 import { createPorts, installPort, sealPorts } from './shared/ports.js';
 import { bindActions } from './ui/actions.js';
 import { BACKGROUND_WORKER_SOURCE } from 'aurora:background-worker';
@@ -42,7 +44,7 @@ const ports = createPorts([
     'playback', 'download', 'onlinePlaylist', 'lyrics', 'auth', 'controls', 'debug',
     'resolver', 'prefetch', 'transfer', 'analysis', 'loop', 'queue', 'render', 'imports',
     'cache', 'dom', 'panels', 'localPlayback', 'covers', 'metadata', 'api',
-    'playlistView', 'browser', 'myPlaylists', 'publicProfile', 'content', 'onlinePlayback', 'persistence', 'songDetails', 'songActions', 'cloud'
+    'playlistView', 'listening', 'browser', 'myPlaylists', 'publicProfile', 'content', 'onlinePlayback', 'persistence', 'songDetails', 'songActions', 'cloud'
 ]);
 installPort(ports.playback, createPlayback(ports));
 installPort(ports.download, createDownload(ports));
@@ -67,6 +69,7 @@ installPort(ports.covers, createCovers(ports));
 installPort(ports.metadata, createMetadata(ports));
 installPort(ports.api, createApi(ports));
 installPort(ports.playlistView, createPlaylistView(ports));
+installPort(ports.listening, createListening(ports));
 installPort(ports.browser, createBrowser(ports));
 installPort(ports.myPlaylists, createMyPlaylists(ports));
 installPort(ports.publicProfile, createPublicProfile(ports));
@@ -79,6 +82,7 @@ installPort(ports.cloud, createCloud({ ...ports, cloudWorkerSource: CLOUD_WORKER
 sealPorts(ports);
 ports.analysis.initialize();
 ports.playlistView.initialize();
+ports.listening.initialize();
 ports.playback.initialize();
 ports.prefetch.initialize();
 ports.cache.initialize();
@@ -99,4 +103,5 @@ ports.songActions.initialize();
 ports.cloud.initialize();
 ports.onlinePlaylist.initialize();
 ports.persistence.initialize();
+initializeStoragePanel(ports);
 bindActions(ports);

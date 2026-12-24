@@ -1,3 +1,4 @@
+import { scanStore, transact } from './transaction.js';
 import { accountReadOptions, accountReadUrl } from '../netease/api.js';
 import { describeJsonCache, isJsonResponseCacheable, canRevalidateJson, jsonCacheEntryBytes,
     jsonCacheTtl, jsonCacheEvictions, JSON_CACHE_LIMITS } from './cache-policy.js';
@@ -197,27 +198,24 @@ export function createCache({
         } catch (e) { return false; }
     }
 
-    async function idbDeleteMatching(predicate, storeName = IDB_STORE) {
-        try {
-            const db = await openIdb();
-            return await new Promise((resolve, reject) => {
-                const tx = db.transaction(storeName, 'readwrite');
-                const request = tx.objectStore(storeName).openCursor();
-                let removed = 0;
-                request.onsuccess = () => {
-                    const cursor = request.result;
-                    if (!cursor) return;
-                    if (predicate(cursor.key, cursor.value)) {
-                        cursor.delete();
-                        removed++;
-                    }
-                    cursor.continue();
-                };
-                request.onerror = () => reject(request.error);
-                tx.oncomplete = () => resolve(removed);
-                tx.onerror = () => reject(tx.error);
+    let publicGeneration = 0;
+    async function publicCacheStats(clear = false) {
+        const stats = { count: 0, bytes: 0 };
+        if (clear) {
+            publicGeneration++;
+            publicJsonMemoryCache.clear();
+            memoryBytes.set(publicJsonMemoryCache, 0);
+            revalidationFailures.clear();
+        }
+        await transact({ openIdb }, clear ? 'readwrite' : 'readonly', store => {
+            scanStore(store, cursor => {
+                if (typeof cursor.key !== 'string' || !cursor.key.startsWith('json|')) return;
+                stats.count++;
+                if (cursor.value?.data != null) stats.bytes += jsonCacheEntryBytes(cursor.value);
+                if (clear) cursor.delete();
             });
-        } catch (_) { return 0; }
+        }, IDB_STORE);
+        return stats;
     }
 
     async function purgeSensitiveIdbCache() {
@@ -422,7 +420,8 @@ export function createCache({
         if (signal?.aborted) throw transferService.createAbortError();
         const cache = describeJsonCache(url, cacheScope, accountCookie);
         const now = Date.now();
-        const inFlightKey = cache.key;
+        const generation = publicGeneration;
+        const inFlightKey = cache.scope === 'public' ? generation + ':' + cache.key : cache.key;
         const preservePublic = forceRefresh
             && canRevalidateJson(url, cache.scope, { ...fetchOptions, staleWhileRevalidate });
         const pending = preservePublic ? jsonInFlight.get(inFlightKey) : null;
@@ -433,6 +432,7 @@ export function createCache({
         if (!forceRefresh && cache.scope === 'public') {
             entry = publicJsonMemoryCache.get(cache.key) || null;
             if (!entry) entry = await idbGet(cache.key);
+            if (generation !== publicGeneration) entry = null;
         } else if (!forceRefresh && cache.scope === 'account') {
             entry = accountJsonCache.get(cache.key) || null;
         }
@@ -510,6 +510,7 @@ export function createCache({
                 if (stale) throw new Error('Invalid cache refresh response');
                 return data;
             }
+            if (cache.scope === 'public' && generation !== publicGeneration) return data;
             revalidationFailures.delete(cache.key);
             const nextEntry = { ts: Date.now(), data };
             if (cache.scope === 'public') {
@@ -523,7 +524,7 @@ export function createCache({
             }
             return data;
         }).catch(error => {
-            if (stale && (error?.name !== 'AbortError' || record.started)) {
+            if (stale && generation === publicGeneration && (error?.name !== 'AbortError' || record.started)) {
                 revalidationFailures.delete(cache.key);
                 revalidationFailures.set(cache.key, Date.now() + REVALIDATION_COOLDOWN_MS);
                 while (revalidationFailures.size > JSON_CACHE_LIMITS.entries) {
@@ -546,6 +547,7 @@ export function createCache({
     return {
         get IDB_PLAYER_STORE() { return IDB_PLAYER_STORE; },
         openIdb,
+        publicCacheStats,
         idbSet,
         purgeSensitiveIdbCache,
         clearAccountJsonCache,

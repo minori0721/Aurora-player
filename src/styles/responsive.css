@@ -178,6 +178,8 @@
     }
 
     .playlist-sidebar.show { transition: transform 320ms var(--motion-enter); }
+    .playlist-header::before { inset: -60px -15px 0; }
+    .playlist-search input { font-size: 16px; }
     @starting-style {
         .playlist-sidebar.show { transform: translateX(100%); }
     }

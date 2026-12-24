@@ -1,16 +1,12 @@
-import { readPreference, savePreference } from '../storage/preferences.js';
+import { lyricSyncKey, readLyricSettings, savePreference } from '../storage/preferences.js';
 import { analyzeLyrics } from './sync-audio.js';
 import { bindSyncInfo, bindSyncNotice } from './sync-notice.js';
-import { findSyncRecord, saveSyncRecord, validOffset as valid } from './sync-records.js';
+import { findSyncRecord, saveSyncRecord, loadOffset, writeOffset, validOffset as valid } from './sync-records.js';
 import { isCredit } from './timeline.js';
 
-const prefsKey = 'aurora.lyricSync';
 const algorithm = 2;
 const direction = ms => ms < 0 ? '提前' : '延后';
 const amount = ms => (Math.abs(ms) / 1000).toFixed(2) + ' 秒';
-function read(key) {
-    try { return JSON.parse(readPreference(key)); } catch { return null; }
-}
 
 function fingerprint(value) {
     let hash = 2166136261;
@@ -18,23 +14,35 @@ function fingerprint(value) {
     return (hash >>> 0).toString(36);
 }
 
-export function createLyricSync(playback, source, refresh) {
-    const saved = read(prefsKey);
-    // Before detection had its own switch, the single preference was "auto".
-    let detect = (saved?.detect ?? saved?.auto ?? true) === true;
-    let auto = detect && saved?.auto === true && saved.apply !== false;
+export function createLyricSync(playback, source, refresh, cache) {
+    let loading = false, stored, lastWrite;
+    let database;
+    let { detect, auto } = readLyricSettings();
     let notice, proposal = null, undoable = false;
     let sampled, scope, key, cues, record, job, message = '', finished = false;
     let draw = () => {}, writeTimer, holdTimer, generation = 0;
     function cachedRecord() {
-        return findSyncRecord(key, detect && cues, auto, algorithm, scope);
+        if (!database) return findSyncRecord(key, detect && cues, auto, algorithm, scope);
+        if (stored?.manual || (detect && cues && stored?.version === algorithm && stored.scope === scope
+            && (!stored.ms || auto))) return stored;
     }
     function store() {
         clearTimeout(writeTimer);
         writeTimer = null;
         if (!key) return;
         const entry = record && !record.manual ? { ...record, scope } : record;
-        if (!saveSyncRecord(key, entry)) message = '本次调整未能保存';
+        stored = entry;
+        const id = key;
+        const failed = () => {
+            if (key === id && stored === entry) {
+                message = '本次调整未能保存';
+                draw();
+            }
+            return false;
+        };
+        if (!database) return saveSyncRecord(id, entry) || failed();
+        lastWrite = database.then(db => db ? writeOffset(db, id, entry).then(() => true) :
+            saveSyncRecord(id, entry) || failed()).catch(failed);
     }
     function stop() {
         job?.stop();
@@ -78,7 +86,7 @@ export function createLyricSync(playback, source, refresh) {
         refresh();
     }
     function update(restart = false) {
-        if (!detect || !cues || finished) return;
+        if (loading || !detect || !cues || finished) return;
         if (document.hidden || !playback.playbackState.isPlaying || playback.audioContextRunning === false) {
             stop();
             message = '等待前台播放';
@@ -128,6 +136,8 @@ export function createLyricSync(playback, source, refresh) {
         generation++;
         clearTimeout(holdTimer);
         if (writeTimer) store();
+        loading = false;
+        stored = undefined;
         stop();
         clearAction();
         scope = matchSource || '';
@@ -136,6 +146,7 @@ export function createLyricSync(playback, source, refresh) {
         finished = sampled = false;
         message = '当前没有同步歌词';
         if (rows?.length) {
+            if (cache?.openIdb) database ||= cache.openIdb().then(() => cache, () => null);
             const timed = rows.filter(r => r.words?.length && !isCredit(r.txt));
             const words = timed.flatMap(row => row.words);
             key = fingerprint(JSON.stringify([identity, rows.map(r => [r.t,r.txt]), words.map(w => [w.start,w.dur])]));
@@ -143,18 +154,36 @@ export function createLyricSync(playback, source, refresh) {
             const lines = timed.map(r => [Math.round(r.t * 1000),
                 Math.max(...r.words.map(w => w.start + w.dur))]);
             if (starts.length >= 40 && lines.length >= 3) cues = { starts, lines };
-            const cached = cachedRecord();
-            if (cached) {
-                record = { ...cached, pending: false };
-                undoable = !record.manual && !!record.ms;
-                finished = true;
-            }
-            if (record) message = record.manual ? '手动设置' : '已使用逐字歌词校准记录';
-            else if (cues) message = '';
-            else message = timed.length ? '逐字时间不足，仅支持手动调整' : '逐行歌词，仅支持手动调整';
+            message = cues ? '' : timed.length ? '逐字时间不足，仅支持手动调整' : '逐行歌词，仅支持手动调整';
+            if (database) {
+                loading = true;
+                const turn = generation, id = key, timedCues = !!cues;
+                database.then(db => db ? loadOffset(db, id, timedCues) :
+                    findSyncRecord(id, timedCues, true, algorithm, scope)).then(value => {
+                    if (turn !== generation || finished) return;
+                    stored = value;
+                    restore();
+                    if (record?.ms) refresh();
+                }).catch(() => {
+                    if (turn === generation && !finished) message = '无法读取歌词调整记录';
+                }).finally(() => {
+                    if (turn !== generation) return;
+                    loading = false;
+                    draw();
+                    update();
+                });
+            } else restore();
         }
         draw();
         update();
+    }
+    function restore() {
+        const cached = cachedRecord();
+        if (!cached) return;
+        record = { ...cached, pending: false };
+        undoable = !record.manual && !!record.ms;
+        finished = true;
+        message = record.manual ? '手动设置' : '已使用逐字歌词校准记录';
     }
     function bind() {
         const el = id => document.getElementById('sync-' + id);
@@ -192,7 +221,7 @@ export function createLyricSync(playback, source, refresh) {
                 }
                 update();
             }
-            if (!savePreference(prefsKey, JSON.stringify({detect, auto}))) message = '设置仅本次有效';
+            if (!savePreference(lyricSyncKey, JSON.stringify({detect, auto}))) message = '设置仅本次有效';
             draw();
             refresh();
         }
@@ -252,6 +281,10 @@ export function createLyricSync(playback, source, refresh) {
     }
     return {
         bind, load, update,
+        flush() {
+            if (writeTimer) store();
+            return lastWrite;
+        },
         get offset() { return record && !record.pending ? record.ms / 1000 : 0; },
         checkGap() {
             if (record?.pending && !document.hidden && canApply(record.ms)) {

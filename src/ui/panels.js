@@ -8,7 +8,7 @@ export function createPanels({
     const compact = window.matchMedia('(max-width: 900px)');
     const sheets = new Map([
         ['analyze-panel', 'analysis-sheet', '智能分析'], ['loop-panel', 'loop-sheet', '循环设定'],
-        ['sync-panel', 'sync-sheet', '歌词同步']
+        ['sync-panel', 'sync-sheet', '设置']
     ].map(([id, prefix, label]) => [id, createBottomSheet({
         panel: document.getElementById(id), header: document.getElementById(`${prefix}-header`),
         handle: document.getElementById(`${prefix}-handle`), body: document.getElementById(`${prefix}-body`),
@@ -162,6 +162,9 @@ export function createPanels({
     let initialized = false;
     return {
         get floatingPanels() { return floatingPanels; },
+        resizeSettings() {
+            if (compact.matches && floatingPanels.get('sync-panel').open) sheets.get('sync-panel').setOpen(true);
+        },
         setFloatingPanel,
         toggleFloatingPanel,
         get modalController() { return modalController; },

@@ -54,14 +54,45 @@ export function createOnlinePlaylist({
     const SONGS_PER_PAGE = 50;
 
     // 点击歌单加载
-    const loadPlaylistById = async function(id) {
-        browserService.navigateMusic({ kind: 'playlist-import' });
-        document.getElementById('netease-playlist-input').value = id;
-        await fetchPlaylist(id);
+    const loadPlaylistById = async function(id, refresh = false) {
+        const raw = String(id || '').trim();
+        const match = raw.match(/playlist[?/].*?id[=/]?(\d+)/i) || raw.match(/(\d{5,})/);
+        const playlistId = positiveMusicInteger(match ? match[1] : raw);
+        if (!playlistId) {
+            domService.playlistInput.setCustomValidity('无效的歌单链接或 ID');
+            domService.playlistInput.reportValidity();
+            return;
+        }
+        browserService.navigateMusic({ kind: 'playlist-import', id: playlistId }, { loadingPreview: true });
+        await showPreview(playlistId, refresh);
     };
+
+    function hidePreview() {
+        domService.playlistInput.value = '';
+        const filter = domService.playlistResults.parentElement?.querySelector('.music-filter');
+        if (filter) filter.hidden = true;
+        domService.playlistPreview.hidden = domService.playlistResults.hidden = true;
+    }
+
+    function showPreview(id, refresh = false) {
+        domService.playlistInput.value = String(id);
+        domService.playlistPreview.hidden = domService.playlistResults.hidden = false;
+        if (!refresh && Number(currentPlaylistData?.playlistId) === id && currentPlaylistData.generation === authService.authGeneration) {
+            if (currentPlaylistData.totalCount) renderPlaylistLoadProgress(currentPlaylistData, currentPlaylistData.loadToken);
+            return;
+        }
+        if (playlistLoadJob?.id === id) return;
+        const filter = domService.playlistResults.parentElement?.querySelector('.music-filter');
+        if (filter) filter.hidden = true;
+        contentService.renderSongList._page = currentPage = 0;
+        const cached = !refresh && previousPreview?.id === id && previousPreview.generation === authService.authGeneration
+            && Date.now() < previousPreview.expires ? previousPreview.detail : null;
+        return fetchPlaylist(String(id), cached);
+    }
 
     // 当前加载的歌单数据
     let currentPlaylistData = null;
+    let previousPreview = null;
 
     let playlistLoadJob = null;
 
@@ -99,6 +130,7 @@ export function createOnlinePlaylist({
     }
 
     function cancelPlaylistLoad(reason = 'cancelled') {
+        if (reason === 'auth-changed') previousPreview = null;
         const job = playlistLoadJob;
         if (!job || job.settled) return false;
         job.controller.abort(transferService.createAbortError(reason));
@@ -248,24 +280,22 @@ export function createOnlinePlaylist({
         appendLoadedTracksToImportedQueue(data);
     }
 
-    async function fetchPlaylist(input) {
+    async function fetchPlaylist(playlistId, cached) {
+        // Keep only one modest, complete preview. Never retain a queue reference or an import job.
+        const old = currentPlaylistData;
+        previousPreview = old && !old.loading && !old.cancelled && !old.tracksLoadIncomplete
+            && old.totalCount <= 1000 && old.generation === authService.authGeneration && old.playlistId !== playlistId
+            ? { id: Number(old.playlistId), generation: old.generation, expires: old.previewExpiry,
+                detail: { name: old.name, privacy: old.privacy, playCount: old.playCount, coverImgUrl: old.coverImgUrl,
+                    trackIds: old.trackIds, trackCount: old.totalCount, tracks: old.tracks, previewExpiry: old.previewExpiry } } : null;
         cancelPlaylistLoad('replaced');
         _playlistLoadTokenSeed = (_playlistLoadTokenSeed || 0) + 1;
         const myLoadToken = _playlistLoadTokenSeed;
         _currentPlaylistLoadToken = myLoadToken;
 
-        const rawInput = String(input || '').trim();
-        const match = rawInput.match(/playlist[?/].*?id[=/]?(\d+)/i) || rawInput.match(/(\d{5,})/);
-        const playlistId = match ? match[1] : rawInput;
-        if (!/^\d+$/.test(playlistId)) {
-            contentService.clearMusicImages(domService.playlistResults);
-            domService.playlistResults.innerHTML = '<div class="netease-empty">无效的歌单链接或ID</div>';
-            return;
-        }
-
         const controller = new AbortController();
         const signal = controller.signal;
-        const job = { controller, token: myLoadToken, generation: authService.authGeneration, data: null, settled: false };
+        const job = { id: Number(playlistId), controller, token: myLoadToken, generation: authService.authGeneration, data: null, settled: false };
         playlistLoadJob = job;
         currentPlaylistAbortController = controller;
         authService.accountAbortControllers.add(controller);
@@ -299,7 +329,8 @@ export function createOnlinePlaylist({
 
         try {
             const detailUrl = readUrl(`/playlist/detail?id=${playlistId}&s=0${cookieParam}&timestamp=${Date.now()}`);
-            const detailJson = await transferService.fetchJsonWithStageTimeout(detailUrl, { signal, ...access, cache: 'no-store' }, 15_000, '获取歌单信息超时');
+            const detailJson = cached ? { code: 200, playlist: cached }
+                : await transferService.fetchJsonWithStageTimeout(detailUrl, { signal, ...access, cache: 'no-store' }, 15_000, '获取歌单信息超时');
             if (!isCurrent()) return;
             if (detailJson.code !== 200 || !detailJson.playlist) throw new Error('歌单不存在或当前账号无权访问');
 
@@ -314,6 +345,8 @@ export function createOnlinePlaylist({
             });
             const data = {
                 ...detail,
+                previewExpiry: cached?.previewExpiry ?? Date.now() + 120_000,
+                generation: job.generation,
                 playlistId,
                 readAs,
                 privacy: normalizePlaylistPrivacy(detail.privacy),
@@ -506,6 +539,8 @@ export function createOnlinePlaylist({
     let initialized = false;
     return {
         loadPlaylistById,
+        showPreview,
+        hidePreview,
         cancelPlaylistRequest,
         importPlaylistToQueue,
         get currentPlaylistSongs() { return currentPlaylistSongs; },
@@ -524,9 +559,10 @@ export function createOnlinePlaylist({
             if (initialized) return;
             initialized = true;
             // 歌单按钮和回车
-            domService.playlistBtn.onclick = () => fetchPlaylist(domService.playlistInput.value);
+            domService.playlistInput.oninput = () => domService.playlistInput.setCustomValidity('');
+            domService.playlistBtn.onclick = () => loadPlaylistById(domService.playlistInput.value, true);
 
-            domService.playlistInput.onkeypress = (e) => { if (e.key === 'Enter') fetchPlaylist(domService.playlistInput.value); };
+            domService.playlistInput.onkeypress = (e) => { if (e.key === 'Enter') loadPlaylistById(domService.playlistInput.value, true); };
         }
     };
 }

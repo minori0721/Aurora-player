@@ -97,6 +97,32 @@ async function saveFixture(t) {
     return { host, queue, writes, db, hide, settle, persistence, setQuota(value) { quota = value; } };
 }
 
+test('a conflicting playlist import explains the abort and never schedules a stale queue write', async t => {
+    const f = await saveFixture(t);
+    const { persistence, host } = f;
+    const key = 'aurora_playlist_selection_v1';
+    const remote = JSON.stringify({ listId: 'other', revision: 999 });
+    const attempt = async revision => {
+        const commit = write => new Promise((resolve, reject) => {
+            const read = { result: { revision } };
+            write({ get: () => read, transaction: { abort: () => reject(new Error('aborted')) },
+                put: () => reject(new Error('unexpected write')) });
+            read.onsuccess();
+        });
+        await assert.rejects(persistence.replaceStoredPlaylist({ selectedIndex: 0, tracks: [] }, commit), /歌单已变更/);
+        t.mock.timers.tick(200);
+        await f.settle();
+        assert.equal(f.db.length, 0);
+        assert.equal(f.writes.length, 0);
+    };
+    await attempt(2000);
+    persistence.schedulePlaylistStateSave(true);
+    host.localStorage.setItem(key, remote);
+    f.writes.length = 0;
+    await attempt(999);
+    assert.equal(host.localStorage.getItem(key), remote);
+});
+
 test('quota cooldown skips same content, keeps selection and retries on new content or expiry', async t => {
     const f = await saveFixture(t);
     t.mock.method(console, 'warn', () => {});

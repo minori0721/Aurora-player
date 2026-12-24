@@ -2,12 +2,14 @@ import { escapeHtml } from '../shared/text.js';
 import { coverImageUrl } from '../shared/cover-url.js';
 import { positiveMusicInteger } from './routes.js';
 import { createAccountRequest } from './account-request.js';
+import { attachPlaylistFilter } from './filter.js';
 
 const PAGE_SIZE = 30;
 const PLAYLIST_LIMIT = 3000;
 const PLAYLIST_TTL = 60_000;
 
 export function createMyPlaylists({
+    browser,
     api: apiService,
     auth: authService,
     content: contentService
@@ -193,6 +195,7 @@ export function createMyPlaylists({
             container.querySelector('[data-my-playlists-retry]')?.addEventListener('click', () => { void loadMyPlaylists({ signal }); });
         }
         myPlaylistsCache = html;
+        attachPlaylistFilter(container, browser?.musicBrowserState?.visit);
     }
 
     function loadMyPlaylists({ signal } = {}) {

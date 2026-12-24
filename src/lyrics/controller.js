@@ -40,7 +40,7 @@ export function createLyrics({
     let lyricViewport = null;
     let wordMotion = null;
     let lyricUpdateFailed = false;
-    const sync = createLyricSync(playbackService, syncSource, () => refreshLyricHighlightAndCenter(true));
+    const sync = createLyricSync(playbackService, syncSource, () => refreshLyricHighlightAndCenter(true), cacheService);
     const lyricTime = () => playbackService.getCurrentTime() - sync.offset;
     const audioTime = time => Math.max(0, time + sync.offset);
     let recording, recordingSource;
@@ -675,6 +675,7 @@ export function createLyrics({
         resetTrackLyrics,
         showLyricStatus,
         get lyricDisplayMode() { return lyricDisplayMode; },
+        flushOffsets: sync.flush,
         set lyricDisplayMode(value) { if (['original', 'both', 'roma'].includes(value)) lyricDisplayMode = value; },
         setLyricDisplayMode,
         get effectiveLyricDisplayMode() { return effectiveLyricMode(); },

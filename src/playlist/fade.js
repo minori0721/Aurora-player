@@ -7,7 +7,7 @@ export function createPlaylistFade({ root, containers }, env = window) {
     let observer = null, resize = null, frame = null, timer = null, initialized = false, disposed = false;
     let epoch = 0, signature = '', coverage = null;
     const margin = 165;
-    const open = () => !disposed && supported && root.classList.contains('show') && !env.document.hidden;
+    const open = () => !disposed && supported && root.classList.contains('show') && !root.classList.contains('history-mode') && !env.document.hidden;
 
     function schedule() {
         if (!open() || frame !== null) return;

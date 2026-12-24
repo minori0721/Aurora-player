@@ -36,7 +36,10 @@ function parseMusicRoute(hash = window.location.hash) {
         const view = MUSIC_ARTIST_VIEWS.has(params.get('view')) ? params.get('view') : 'overview';
         return { kind: 'artist', id, view, page: positiveMusicInteger(params.get('page'), 1) };
     }
-    if (path === 'playlists/import') return { kind: 'playlist-import' };
+    if (path === 'playlists/import') {
+        const id = positiveMusicInteger(params.get('id'));
+        return id ? { kind: 'playlist-import', id } : { kind: 'playlist-import' };
+    }
     if (parts[0] === 'user' && parts.length === 2) {
         const id = positiveMusicInteger(parts[1]);
         return id ? { kind: 'user-playlists', id } : { kind: 'invalid', reason: '用户 ID 无效' };
@@ -63,7 +66,7 @@ function buildMusicHash(route) {
         params.set('page', String(positiveMusicInteger(route.page, 1)));
         return `${MUSIC_ROUTE_PREFIX}artist/${positiveMusicInteger(route.id, 0)}?${params.toString()}`;
     }
-    if (route.kind === 'playlist-import') return `${MUSIC_ROUTE_PREFIX}playlists/import`;
+    if (route.kind === 'playlist-import') return MUSIC_ROUTE_PREFIX + 'playlists/import' + (positiveMusicInteger(route.id) ? '?id=' + route.id : '');
     if (route.kind === 'user-playlists') return `${MUSIC_ROUTE_PREFIX}user/${positiveMusicInteger(route.id, 0)}`;
     if (route.kind === 'playlist-mine') return `${MUSIC_ROUTE_PREFIX}playlists/mine`;
     return `${MUSIC_ROUTE_PREFIX}search?type=all&page=1`;

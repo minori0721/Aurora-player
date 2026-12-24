@@ -461,7 +461,7 @@ export function createAnalysis({
                 return;
             }
         }
-        if (playbackService.startAudio(Math.max(0, t - 3)) === false) return;
+        if (playbackService.startAudio(Math.max(0, t - 3), null, true) === false) return;
         const previewDurationMs = Math.max(250, Math.min(6000, (duration - Math.max(0, t - 3)) * 1000));
         armPreviewStop(previewDurationMs);
     }

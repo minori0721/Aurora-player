@@ -1,4 +1,5 @@
 import { readPreference, savePreference } from '../storage/preferences.js';
+import { attachPlaylistFilter } from './filter.js';
 import { escapeHtml } from '../shared/text.js';
 import { coverImageUrl } from '../shared/cover-url.js';
 import { positiveMusicInteger } from './routes.js';
@@ -44,12 +45,13 @@ export function createPublicProfile({
     let remembered = null, selected = null, pendingSelection = null, search = null, initialized = false;
     try { remembered = normalizePublicProfile(JSON.parse(readPreference(STORAGE_KEY, storage))); } catch (_) {}
 
-    async function request(path, params, signal, valid) {
+    async function request(path, params, signal, valid, cachedOnly = false) {
         const query = new URLSearchParams({ ...params, cookie: GUEST_PLAYLIST_COOKIE, noCookie: 'true' });
         const url = api.buildApiUrl(`${path}?${query}`);
         if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
         const cached = cache.get(url);
         if (cached && now() - cached.at < CACHE_TTL) return cached.data;
+        if (cachedOnly) return null;
         // This explicit guest cookie also overrides any account configured on the API server.
         const json = await transfer.fetchJsonWithStageTimeout(url, { signal, credentials: 'omit', cache: 'no-store' }, 15000, '公开资料获取超时');
         if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -76,6 +78,7 @@ export function createPublicProfile({
     function replaceImages(target, html) {
         content.clearMusicImages(target);
         target.innerHTML = html;
+        if (target.id === 'mylist-content') attachPlaylistFilter(target, browser.musicBrowserState?.visit);
         content.observeMusicImages(target);
     }
 
@@ -154,6 +157,8 @@ export function createPublicProfile({
             return;
         }
         replaceImages(target, '<div class="netease-loading">正在读取公开歌单...</div>');
+        const visit = browser.musicBrowserState?.visit;
+        const restoreOffset = visit?.profileId === userId ? visit.publicOffset : 0;
         const items = new Map();
         let profile = null, offset = 0, more = true, busy = false, error = '';
         const validPage = data => Array.isArray(data.playlist) && data.playlist.every(item => positiveMusicInteger(item?.id))
@@ -190,6 +195,10 @@ export function createPublicProfile({
             more = data.more ?? (data.playlist.length >= PAGE_SIZE);
             if (more && items.size === before) throw new Error('歌单分页未取得进展，请重试');
             offset += PAGE_SIZE;
+            if (visit) {
+                visit.profileId = userId;
+                visit.publicOffset = offset;
+            }
         }
 
         async function nextPage() {
@@ -210,6 +219,13 @@ export function createPublicProfile({
             if (signal.aborted) return;
             profile = normalizePublicProfile(detail.profile);
             appendPage(page);
+            // Restore only pages still in the public cache. Never fan out requests on Back.
+            while (more && offset < restoreOffset) {
+                const data = await request('/user/playlist', { uid: String(userId), limit: String(PAGE_SIZE), offset: String(offset) }, signal, validPage, true);
+                if (signal.aborted) return;
+                if (!data) break;
+                appendPage(data);
+            }
             selected = profile;
             if (!auth.neteaseUser) {
                 const tab = doc.querySelector('.netease-tab[data-tab="mylist"]');

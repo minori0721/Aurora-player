@@ -33,6 +33,32 @@ function fixture(t) {
     return { cache, indexedDB, calls, state, seed };
 }
 
+test('clearing public cache keeps player data and does not cancel or refill from an older request', async t => {
+    const { cache, indexedDB, seed, state, calls } = fixture(t);
+    const metadata = indexedDB.stores.get('metadata'), player = indexedDB.stores.get('player-state');
+    for (const id of ['loops:v1:netease:7', 'listening:v1', 'current-playlist', 'sync:v1:manual:test', 'json|private']) {
+        player.set(id, { test: true });
+    }
+    const before = structuredClone(player);
+    metadata.set('other', { test: true });
+    seed(albumUrl(1));
+    assert.equal((await cache.cachedFetchJson(albumUrl(1))).name, 'old');
+    const pending = deferred();
+    state.handler = () => pending.promise;
+    const first = cache.cachedFetchJson(albumUrl(2));
+    await settle();
+    assert.equal((await cache.publicCacheStats(true)).count, 1);
+    assert.deepEqual([...metadata.keys()], ['other']);
+    assert.deepEqual(player, before);
+    state.handler = () => response(payload('fresh'));
+    assert.equal((await cache.cachedFetchJson(albumUrl(2))).name, 'fresh');
+    pending.resolve(response(payload('late')));
+    assert.equal((await first).name, 'late');
+    assert.equal((await cache.cachedFetchJson(albumUrl(2))).name, 'fresh');
+    assert.equal((await cache.cachedFetchJson(albumUrl(1))).name, 'fresh');
+    assert.equal(calls.length, 3);
+});
+
 test('shared JSON deadline starts at dispatch, aborts stuck bodies and frees the queue', async t => {
     const f = fixture(t);
     t.mock.timers.enable({ apis: ['setTimeout'] });

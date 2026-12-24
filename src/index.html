@@ -74,6 +74,7 @@
                     </div>
                     <h3 class="netease-page-title" id="netease-page-title">网易云音乐</h3>
                 </div>
+                <button class="netease-nav-btn" id="music-top" title="回到顶部" aria-label="回到顶部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 7-7 7 7M12 19V5"/></svg></button>
                 <button class="netease-close" id="netease-close" title="关闭" aria-label="关闭网易云面板"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
             </div>
 
@@ -282,7 +283,7 @@
                     <button class="advanced-menu-item" data-action="debug" aria-label="打开日志"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5h1M3 12h1M3 19h1M8 5h1M8 12h1M8 19h1M13 5h8M13 12h8M13 19h8"/></svg></span><span class="advanced-menu-text">Log</span></button>
                     <button class="advanced-menu-item" data-action="analyze"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" viewBox="0 0 24 24" focusable="false"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg></span><span class="advanced-menu-text">智能分析</span></button>
                     <button class="advanced-menu-item" data-action="loop"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" viewBox="0 0 24 24" focusable="false"><path d="m2 9 3-3 3 3M13 18H7a2 2 0 0 1-2-2V6m17 9-3 3-3-3M11 6h6a2 2 0 0 1 2 2v10"/></svg></span><span class="advanced-menu-text">循环设定</span></button>
-                    <button class="advanced-menu-item" data-action="sync"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831 2.34 2.34 0 0 1 2.33-4.033 2.34 2.34 0 0 0 3.32-1.915Z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="advanced-menu-text">歌词同步</span></button>
+                    <button class="advanced-menu-item" data-action="sync"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831 2.34 2.34 0 0 1 2.33-4.033 2.34 2.34 0 0 0 3.32-1.915Z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="advanced-menu-text">歌词与存储</span></button>
                     <label class="advanced-setting">
                         <span class="advanced-setting-name"><span class="advanced-menu-icon" aria-hidden="true"><svg class="tool-icon" viewBox="0 0 24 24" focusable="false"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg></span><span class="advanced-menu-text">云词搜索</span></span>
                         <span class="settings-switch">
@@ -313,10 +314,15 @@
 
     <div class="panel-float" id="sync-panel" hidden inert aria-hidden="true">
         <div class="bottom-sheet-header" id="sync-sheet-header">
-            <button class="bottom-sheet-handle" id="sync-sheet-handle" type="button" aria-label="展开或收拢歌词同步" aria-expanded="true" aria-controls="sync-sheet-body"><span aria-hidden="true"></span></button>
-            <h4 class="panel-title">歌词同步<button class="panel-close" type="button" aria-label="关闭设置">&times;</button></h4>
+            <button class="bottom-sheet-handle" id="sync-sheet-handle" type="button" aria-label="展开或收拢设置" aria-expanded="true" aria-controls="sync-sheet-body"><span aria-hidden="true"></span></button>
+            <h4 class="panel-title">设置<button class="panel-close" type="button" aria-label="关闭设置">&times;</button></h4>
         </div>
         <div class="bottom-sheet-body" id="sync-sheet-body">
+            <div class="settings-pages" role="group" aria-label="设置分类">
+                <button id="settings-lyrics" aria-pressed="true" aria-controls="lyrics-settings">歌词同步</button>
+                <button id="settings-storage" aria-pressed="false" aria-controls="storage-settings">存储与备份</button>
+            </div>
+            <div id="lyrics-settings">
             <fieldset id="sync-track" disabled>
                 <legend>当前歌曲</legend>
                 <div class="panel-row">
@@ -344,6 +350,40 @@
             </div>
             <p class="sync-help" id="sync-auto-help" hidden>逐字歌词的偏移经两段声音确认后，在前奏或间奏自动调整。其他建议由你决定，调整后可以撤销。手动设置优先。</p>
             <label class="panel-row desktop-only">本地歌曲自动匹配云词<span class="settings-switch"><input id="cloud-lyrics-switch-desktop" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></span></label>
+            </div>
+            <div id="storage-settings" hidden>
+                <div id="storage-main">
+                    <div class="panel-row"><span>本地用户数据</span><output id="storage-user"></output></div>
+                    <div class="storage-cache">
+                        <div class="panel-row"><span>公开缓存<small id="storage-public"></small></span><button class="glass-btn" id="storage-clear">清理缓存</button></div>
+                        <div class="panel-row"><span>歌词自动检测<small id="storage-auto"></small></span><button class="glass-btn" id="storage-reset">清除结果</button></div>
+                        <p>用量为估算值。清理不会删除歌单、历史、循环存档或手动确认的纠偏。</p>
+                    </div>
+                    <div class="storage-actions">
+                        <button class="glass-btn" id="storage-export">导出备份</button>
+                        <button class="glass-btn" id="storage-import">导入备份</button>
+                        <input type="file" id="storage-file" accept=".json,application/json" hidden>
+                    </div>
+                    <p>备份含播放历史、设置和本地文件相对路径，不含账号凭据、音频和文件授权。</p>
+                    <details id="storage-protection">
+                        <summary>持久存储</summary>
+                        <p>减少浏览器在空间不足时自动清理本站数据的风险。不能防止手动清除网站数据。</p>
+                        <button class="glass-btn" id="storage-persist">申请保护</button>
+                    </details>
+                </div>
+                <div id="storage-preview" hidden>
+                    <strong>确认导入</strong>
+                    <p id="storage-summary"></p>
+                    <p>仅补充空槽、未设置的手动纠偏和历史空位。导入后刷新页面，本地音频可能需要重新选择。</p>
+                    <label class="panel-row">替换当前歌单<input type="checkbox" id="storage-queue"></label>
+                    <label class="panel-row">覆盖播放与歌词设置、历史开关<input type="checkbox" id="storage-prefs"></label>
+                    <div class="storage-actions">
+                        <button class="glass-btn" id="storage-cancel">取消</button>
+                        <button class="glass-btn" id="storage-apply">导入并刷新</button>
+                    </div>
+                </div>
+                <output id="storage-status" role="status"></output>
+            </div>
         </div>
     </div>
 
@@ -432,13 +472,24 @@
 
     <div class="playlist-sidebar" id="playlist-sidebar" hidden inert aria-hidden="true">
         <div class="playlist-header">
-            <h3>PLAYLIST</h3>
+            <h3 class="playlist-tabs">
+                <button id="pl-tab" type="button" aria-controls="playlist-items" aria-pressed="true">PLAYLIST</button>
+                <button id="history-tab" type="button" aria-controls="history-items" aria-pressed="false">HISTORY</button>
+            </h3>
             <div class="playlist-search" role="search">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
                 <input id="pl-search" type="search" placeholder="搜索" aria-label="搜索播放列表" autocomplete="off" spellcheck="false">
                 <button id="pl-search-clear" type="button" aria-label="清空搜索" title="清空搜索" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
             </div>
         </div>
+        <section id="history-items" aria-label="播放历史" hidden>
+            <div class="history-options">
+                <label><input id="history-enable" type="checkbox">记录播放历史</label>
+                <button id="history-clear" type="button">清空</button>
+            </div>
+            <div id="history-status" role="status"></div>
+            <div id="history-list"></div>
+        </section>
         <div id="playlist-items">
             <section id="pl-temporary" aria-label="临时点播" hidden>
                 <div class="playlist-queue-heading"><span>临时点播</span><button id="pl-clear-temporary" type="button" aria-label="清空临时待播" title="清空临时待播">×</button></div>

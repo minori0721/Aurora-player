@@ -40,7 +40,7 @@ export function createVirtualRows(root, container, bindRow, releaseRow) {
     }
 
     function draw() {
-        if (!groups.length || !root.clientHeight || !root.classList.contains('show')) return;
+        if (!groups.length || !root.clientHeight || !root.classList.contains('show') || root.classList.contains('history-mode')) return;
         const height = groups[0].getBoundingClientRect().height / Math.min(GROUP_SIZE, indexes.length);
         if (!height) return;
         const top = root.scrollTop, now = performance.now(), delta = top - previousTop;

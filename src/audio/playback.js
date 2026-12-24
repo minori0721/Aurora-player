@@ -12,6 +12,7 @@ export function createPlayback({
     download: downloadService,
     loop: loopService,
     lyrics: lyricsService,
+    listening,
     prefetch: prefetchService,
     queue: queueService,
     render: renderService
@@ -257,6 +258,7 @@ export function createPlayback({
             error: recover,
             ended() {
                 if (!current() || !playbackWantsPlay || session.recovering) return;
+                listening?.end(playbackState.duration);
                 playbackState.pauseTime = media.time;
                 if (queueService.playMode === 2 || loopService.preparingLoop) {
                     setPlaybackStatus('loading');
@@ -520,7 +522,7 @@ export function createPlayback({
         if (playbackState.isPlaying) startAudio(position);
     }
 
-    function startAudio(offset, temporaryLoop = null) {
+    function startAudio(offset, temporaryLoop = null, preview = false) {
         previewLoop = temporaryLoop;
         if (streamSession && !loopStateRequiresPcm()) {
             const session = streamSession;
@@ -577,7 +579,7 @@ export function createPlayback({
         const startedSource = sourceNode;
         playbackState.startTime = actx.currentTime - startOffset;
         playbackState.pauseTime = startOffset;
-        setPlaybackStatus('playing');
+        setPlaybackStatus('playing', { preview: preview || !!previewLoop });
         updateEngineLabel();
 
         if (actx.state !== 'running') {
@@ -617,6 +619,7 @@ export function createPlayback({
             }
             // 非循环模式下，检查是否真的播放完了
             if(playbackState.isPlaying && (getCurrentTime() >= playbackState.duration - 0.5)) {
+                listening?.end(playbackState.duration);
                 queueService.handleNext();
             }
         };
@@ -669,6 +672,7 @@ export function createPlayback({
         const nextStatus = status;
         playbackState.status = nextStatus;
         playbackState.isPlaying = nextStatus === 'playing';
+        listening?.sync(_currentPlayActionToken, playbackState.isPlaying && !options.preview);
         playbackState.error = nextStatus === 'error' ? String(options.error || '') : '';
         domService.el.coverWrap.classList.toggle('playing', nextStatus === 'playing');
         domService.el.loadTip.style.display = nextStatus === 'loading' ? 'block' : 'none';
@@ -715,6 +719,7 @@ export function createPlayback({
     let initialized = false;
     return {
         get _currentPlayActionToken() { return _currentPlayActionToken; },
+        get listeningTime() { return actx.currentTime; },
         get audioBuffer() { return audioBuffer; },
         commitDecodedAudio,
         get sourceNode() { return sourceNode; },

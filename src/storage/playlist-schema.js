@@ -4,6 +4,11 @@ import { positiveMusicInteger } from '../netease/routes.js';
 
 const PLAYER_STATE_SCHEMA = 3;
 
+export function storedDuration(value) {
+    const ms = Math.round(Number(value));
+    return Number.isSafeInteger(ms) && ms > 0 ? ms : 0;
+}
+
 function normalizePersistedArtist(artist = {}) {
     return { id: positiveMusicInteger(artist.id, 0), name: String(artist.name || '') };
 }
@@ -86,7 +91,7 @@ function normalizePersistedPlaylistState(state) {
     return normalized;
 }
 
-function getPersistedLocalTrackIdentity(track) {
+export function getPersistedLocalTrackIdentity(track) {
     if (track?.type !== 'local') return null;
     if (track.size == null || track.lastModified == null) return null;
     const path = normalizeImportKey(track.relativePath || '');

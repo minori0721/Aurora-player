@@ -5,6 +5,7 @@ import { parseMusicRoute, positiveMusicInteger } from './routes.js';
 import { normalizeMusicAlbum, normalizeMusicArtist, normalizeMusicSong } from './models.js';
 import { createMusicImages } from './images.js';
 import { createQueueFeedback } from './queue-feedback.js';
+import { createFilter, filterItems, mergeArtistResults, searchableText } from './filter.js';
 
 const MUSIC_PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 5 11 7-11 7Z"/></svg>';
 const MUSIC_PAUSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4H6v16h3zM18 4h-3v16h3z"/></svg>';
@@ -79,6 +80,9 @@ export function createContent({
 
     const MUSIC_CONTEXT_MAX_ENTRIES = 24;
     let playlistPreviewContext = null;
+    let previewFilter;
+    let artistLibrary;
+    const artistSearches = new Map();
 
     function storeMusicContext(id, context) {
         browserService.musicBrowserState.contexts.delete(id);
@@ -372,8 +376,40 @@ export function createContent({
 
     // 歌单预览沿用本地分页，但歌曲行接入统一的实体跳转和播放队列。
     function renderSongList(songs, container, page = 0) {
-        renderSongList._page = page;
         onlinePlaylistService.currentPlaylistSongs = songs;
+        const visit = browserService.musicBrowserState.visit;
+        if (visit && container.parentElement && browserService.musicBrowserState.route?.kind === 'playlist-import') {
+            if (previewFilter?.visit !== visit) {
+                previewFilter?.bar.remove();
+                const keys = new WeakMap();
+                const text = item => {
+                    if (!keys.has(item)) keys.set(item, searchableText(item));
+                    return keys.get(item);
+                };
+                const widget = createFilter(visit, '搜索已加载的歌曲', (query, status) => {
+                    const all = onlinePlaylistService.currentPlaylistSongs;
+                    const matched = query ? filterItems(all, query, text) : all;
+                    status.textContent = query ? matched.length + ' / ' + all.length : '';
+                    const pageKey = query ? 'filterPage' : 'previewPage';
+                    const show = index => {
+                        visit[pageKey] = index;
+                        paintPreview(matched, container, index, show);
+                    };
+                    const last = Math.max(0, Math.ceil(matched.length / onlinePlaylistService.SONGS_PER_PAGE) - 1);
+                    show(Math.min(visit[pageKey] || 0, last));
+                });
+                previewFilter = { ...widget, visit };
+                container.parentElement.insertBefore(widget.bar, container);
+            }
+            previewFilter.bar.hidden = container.hidden || !songs.length;
+            previewFilter.refresh();
+            return;
+        }
+        paintPreview(songs, container, page, index => renderSongList(songs, container, index));
+    }
+
+    function paintPreview(songs, container, page, show) {
+        renderSongList._page = page;
         onlinePlaylistService.currentPage = page;
         const start = page * onlinePlaylistService.SONGS_PER_PAGE;
         const pageSongs = songs.slice(start, start + onlinePlaylistService.SONGS_PER_PAGE);
@@ -397,7 +433,7 @@ export function createContent({
             container,
             page + 1,
             start + onlinePlaylistService.SONGS_PER_PAGE < songs.length,
-            nextPage => renderSongList(songs, container, nextPage - 1),
+            nextPage => show(nextPage - 1),
             songs.length
         );
     }
@@ -526,9 +562,38 @@ export function createContent({
         domService.neteaseBrowserView.querySelector('.music-entity-cover').addEventListener('error', event => { event.currentTarget.src = MUSIC_FALLBACK_COVER; }, { once: true });
 
         const tracksSection = createMusicSection('曲目');
-        if (songs.length) renderMusicSongRows(songs, tracksSection, { sourceType: 'album', sourceId: album.id, title: album.name }, songs);
+        if (songs.length) {
+            renderMusicSongRows(songs, tracksSection, { sourceType: 'album', sourceId: album.id, title: album.name }, songs);
+            const rows = tracksSection.querySelectorAll('.netease-item');
+            const entries = songs.filter(song => positiveMusicInteger(song.id)).map((song, index) =>
+                ({ song, row: rows[index], text: searchableText(song) }));
+            const play = filterPlayButton();
+            const filter = createFilter(browserService.musicBrowserState.visit, '搜索专辑内歌曲', (query, status) => {
+                const results = filterItems(entries, query, entry => entry.text);
+                const visible = new Set(results);
+                entries.forEach(entry => { entry.row.hidden = !visible.has(entry); });
+                status.textContent = query ? results.length + ' / ' + entries.length : '';
+                play.hidden = !query || !results.length;
+                play.onclick = () => playResults(results.map(entry => entry.song), album.name);
+            });
+            filter.bar.appendChild(play);
+            tracksSection.querySelector('.music-section-header').appendChild(filter.bar);
+            if (browserService.musicBrowserState.visit.filter) filter.refresh();
+        }
         else tracksSection.insertAdjacentHTML('beforeend', '<div class="netease-empty">这张专辑没有可用曲目</div>');
         domService.neteaseBrowserView.appendChild(tracksSection);
+    }
+
+    function filterPlayButton() {
+        const play = document.createElement('button');
+        play.className = 'music-section-more';
+        play.textContent = '播放结果';
+        play.hidden = true;
+        return play;
+    }
+
+    function playResults(songs, title) {
+        return activateOnlineMusicContext(registerMusicContext(songs, { sourceType: 'filtered', title }));
     }
 
     function artistSubnavHtml(route) {
@@ -670,6 +735,10 @@ export function createContent({
             throw baseData.detailResult.reason || new Error('没有找到这位歌手');
         }
         const artist = normalizeMusicArtist(detail);
+        // Keep loaded pages when following an album link and returning to this artist.
+        if (artistLibrary?.id !== artistId || artistLibrary.expires < Date.now()) {
+            artistLibrary = { id: artistId, songs: new Map(), albums: new Map(), expires: Date.now() + 1_800_000 };
+        }
         const topSongs = baseData.topResult.status === 'fulfilled'
             ? (baseData.topResult.value?.songs || [])
             : [];
@@ -679,6 +748,8 @@ export function createContent({
         return {
             id: artistId,
             artist,
+            songs: artistLibrary.songs,
+            albums: artistLibrary.albums,
             topSongs,
             topContextId,
             topError: baseData.topResult.status === 'rejected' ? baseData.topResult.reason : null,
@@ -720,6 +791,76 @@ export function createContent({
         if (dynamic) updateArtistDynamicState(session, dynamic);
     }
 
+    function artistFilter(session, route, content, items) {
+        const songs = route.view === 'songs';
+        const visit = browserService.musicBrowserState.visit;
+        const artist = session.artist;
+        const pool = session[route.view];
+        for (const item of items) pool.set(Number(item.id), item);
+        const original = document.createElement('div'), results = document.createElement('div');
+        original.append(...content.childNodes);
+        const more = document.createElement('button'), play = filterPlayButton();
+        more.className = 'music-section-more';
+        more.textContent = '搜索更多';
+        const filter = createFilter(visit, songs ? '搜索已加载的歌曲' : '搜索已加载的专辑', (query, status) => {
+            original.hidden = !!query;
+            results.hidden = !query;
+            more.hidden = !query;
+            more.onclick = null;
+            if (artistSearches.get(visit)?.query !== query) artistSearches.delete(visit);
+            play.hidden = true;
+            musicImages.clear(results);
+            results.replaceChildren();
+            if (!query) { status.textContent = ''; return; }
+            const local = filterItems([...pool.values()], query);
+            const paint = (matches, online = false) => {
+                status.textContent = online ? '共 ' + matches.length + ' 项' : matches.length + ' / ' + pool.size;
+                play.hidden = !songs || !matches.length;
+                play.onclick = () => playResults(matches, artist.name);
+                function show(page) {
+                    visit.filterPage = page;
+                    musicImages.clear(results);
+                    results.replaceChildren();
+                    const slice = matches.slice(page * 50, (page + 1) * 50);
+                    if (!matches.length) results.innerHTML = '<div class="netease-empty">未找到匹配项</div>';
+                    else if (songs) renderMusicSongRows(slice, results, { sourceType: 'artist-filter', sourceId: artist.id, title: artist.name });
+                    else renderMusicAlbumCards(slice, results);
+                    renderMusicPagination(results, page + 1, (page + 1) * 50 < matches.length, p => show(p - 1), matches.length);
+                }
+                show(Math.min(visit.filterPage || 0, Math.max(0, Math.ceil(matches.length / 50) - 1)));
+            };
+            const cached = artistSearches.get(visit);
+            if (cached) {
+                paint(mergeArtistResults(local, cached.items, artist.id), true);
+                more.hidden = true;
+                return;
+            }
+            paint(local);
+            more.disabled = false;
+            more.onclick = async () => {
+                const own = more.onclick;
+                more.disabled = true;
+                status.textContent = '搜索中…';
+                try {
+                    const data = await fetchMusicSearch(songs ? 'song' : 'album', artist.name + ' ' + query, 50, 0,
+                        browserService.musicBrowserState.controller.signal);
+                    if (own !== more.onclick || !more.isConnected || more.hidden) return;
+                    artistSearches.set(visit, { query, items: data.items });
+                    if (artistSearches.size > 6) artistSearches.delete(artistSearches.keys().next().value);
+                    paint(mergeArtistResults(local, data.items, artist.id), true);
+                    more.hidden = true;
+                } catch (error) {
+                    if (own === more.onclick && error.name !== 'AbortError') status.textContent = '搜索失败，请重试';
+                } finally {
+                    if (own === more.onclick) more.disabled = false;
+                }
+            };
+        });
+        filter.bar.append(more, play);
+        content.append(filter.bar, original, results);
+        filter.refresh();
+    }
+
     function renderArtistContent(session, route, viewData, token, hash) {
         if (!browserService.currentMusicNavigationIs(token, hash)) return;
         const content = domService.neteaseBrowserView.querySelector('#music-artist-content');
@@ -729,6 +870,7 @@ export function createContent({
         const { artist, topSongs, topError } = session;
 
         if (route.view === 'overview') {
+            for (const item of viewData.albumsResult.value?.hotAlbums || []) session.albums.set(Number(item.id), item);
             const songsSection = createMusicSection('热门歌曲', () => browserService.navigateMusic({ kind: 'artist', id: artist.id, view: 'songs', page: 1 }));
             if (topSongs.length) renderMusicSongRows(topSongs.slice(0, 10), songsSection, { sourceType: 'artist-top', sourceId: artist.id, title: artist.name }, topSongs);
             else if (topError) songsSection.insertAdjacentHTML('beforeend', musicPartialFailure('热门歌曲', 'top'));
@@ -755,11 +897,13 @@ export function createContent({
             if (songs.length) renderMusicSongRows(songs, content, { sourceType: 'artist-songs', sourceId: artist.id, title: artist.name, page: route.page }, songs);
             else content.innerHTML = '<div class="netease-empty">这一页没有歌曲</div>';
             renderMusicPagination(content, route.page, !!extra.more, page => browserService.navigateMusic({ kind: 'artist', id: artist.id, view: 'songs', page }), Number(extra.total || 0));
+            artistFilter(session, route, content, [...topSongs, ...songs]);
         } else if (route.view === 'albums') {
             const albums = extra.hotAlbums || [];
             if (albums.length) renderMusicAlbumCards(albums, content);
             else content.innerHTML = '<div class="netease-empty">这一页没有专辑</div>';
             renderMusicPagination(content, route.page, !!extra.more, page => browserService.navigateMusic({ kind: 'artist', id: artist.id, view: 'albums', page }));
+            artistFilter(session, route, content, albums);
         } else {
             const mvs = extra.mvs || [];
             if (mvs.length) renderMusicMvCards(mvs, content);

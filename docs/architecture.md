@@ -40,11 +40,14 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/analysis/signal.js` | 低通降采样、局部响度归一化、FFT 相关曲线及多声道频谱特征 |
 | `src/analysis/input.js` | A/B 局部声道窗口、原始采样位置映射与 Worker 数据准备 |
 | `src/analysis/worker.js`、`controller.js` | Worker 消息处理、任务生命周期、分析面板 |
-| `src/storage/` | 请求缓存、IndexedDB、播放列表持久化与数据迁移 |
+| `src/netease/filter.js` | 页内筛选、歌手搜索结果合并、歌单增量刷新时的输入状态 |
+| `src/audio/listening.js`、`src/playlist/listening.js`、`src/storage/listening.js` | 播放计时、历史列表交互、记录去重和本地存储；独立于播放顺序模型 |
+| `src/storage/` | 请求缓存、IndexedDB 事务、播放列表持久化与数据迁移 |
+| `src/ui/storage.js`、`src/storage/backup.js`、`src/storage/backup-schema.js` | 存储设置、用量统计、备份字段校验与导入事务 |
 | `src/ui/`、`src/styles/` | 页面元素、弹层、控件、封面、渲染调度与样式 |
 | `src/ui/track-header.js` | 桌面多行标题位移、顶部工具栏间距与尺寸观察 |
 | `src/ui/toolbar-visibility.js` | 顶部工具栏的闲置隐藏、交互唤醒与焦点保护 |
-| `src/ui/bottom-sheet.js` | 手机智能分析、循环设定和歌词同步共用的自由高度抽屉、边缘吸附、触摸与可视视口适配 |
+| `src/ui/bottom-sheet.js` | 手机智能分析、循环设定和设置面板共用的自由高度抽屉、边缘吸附、触摸与可视视口适配 |
 | `src/ui/music-visuals.js` | 频谱分带、峰值回落和波浪响应 |
 | `src/ui/visual-clock.js` | 特效刷新周期估计、动态分频与独立采样时钟 |
 | `src/ui/background-field.js` | 封面空间采样、加权模糊、色调映射与 WebGL 网格 |

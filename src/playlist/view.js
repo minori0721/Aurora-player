@@ -13,7 +13,11 @@ export function createPlaylistView({
 } = {}) {
     const playlistCovers = createPlaylistCovers({ root: domService.el.plSidebar, container: domService.el.plItems || domService.el.plContainer });
     const playlistFade = createPlaylistFade({ root: domService.el.plSidebar, containers: [domService.el.plContainer, domService.el.plTemporaryContainer] });
-    const observePlaylistCovers = () => { baseRows.draw?.(); playlistCovers.observe(); playlistFade.observe(); };
+    const viewingHistory = () => domService.el.plSidebar.classList.contains('history-mode');
+    const observePlaylistCovers = () => {
+        if (viewingHistory()) return;
+        baseRows.draw?.(); playlistCovers.observe(); playlistFade.observe();
+    };
     const pausePlaylistCovers = () => { playlistCovers.suspend(); playlistFade.suspend(); };
 
     let activePlaylistRow = null;
@@ -166,7 +170,7 @@ export function createPlaylistView({
         const visibilityChanged = index < base().length ? baseRows.setVisible(index, isVisible)
             : manualRows?.setVisible(temporaryRows.get(index)?._temporaryNumber - 1, isVisible);
         updateSearchUI();
-        if (visibilityChanged && baseRows.virtual) playlistFade.observe();
+        if (visibilityChanged && baseRows.virtual && !viewingHistory()) playlistFade.observe();
         const row = rowAt(index);
         if (!row) return;
 
@@ -362,6 +366,7 @@ export function createPlaylistView({
     }
 
     function scrollPlaylistToCurrent() {
+        if (viewingHistory()) return;
         if (!domService.el.plSidebar || !queueService.playlist || queueService.playlist.length === 0 || queueService.curIdx < 0) return;
         const index = queueService.curIdx;
         const visible = index < base().length ? baseRows.isVisible(index)
@@ -381,7 +386,7 @@ export function createPlaylistView({
     }
 
     function getVisiblePlaylistIndexes() {
-        if (!domService.el.plSidebar.classList.contains('show')) return [];
+        if (viewingHistory() || !domService.el.plSidebar.classList.contains('show')) return [];
         if (baseRows.virtual) return baseRows.visible();
         const viewport = domService.el.plSidebar.getBoundingClientRect();
         const indexes = baseRows.visibleIndexes();

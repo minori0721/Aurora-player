@@ -7,6 +7,8 @@ import { analyzeLyrics, sampleWindows } from '../src/lyrics/sync-audio.js';
 import { confirmedOffset, segmentScore } from '../src/lyrics/sync-score.js';
 import { confirmPair, inspectFirst } from '../src/lyrics/sync-confidence.js';
 import { createHost } from './helpers/host.mjs';
+import { createCache } from '../src/storage/cache.js';
+import { createMemoryIndexedDb } from './helpers/indexeddb.mjs';
 
 function fixture(t, extra = {}, settings) {
     const {host} = createHost(readFileSync(new URL('../src/index.html',import.meta.url),'utf8')), workers = [];
@@ -35,6 +37,27 @@ function fixture(t, extra = {}, settings) {
     const change = (name,checked) => el(name).onchange({target:{checked}});
     return {sync,rows,workers,el,change,playback};
 }
+
+test('migration and late IDB reads cannot overwrite a different track or a newer manual adjustment', async t => {
+    const { sync, rows, el, playback } = fixture(t, { indexedDB: createMemoryIndexedDb() }, { detect: false });
+    el('later').click();
+    sync.load(rows, 'b');
+    el('earlier').click();
+    const offsets = [];
+    const next = createLyricSync(playback, '', () => offsets.push(next.offset), createCache());
+    next.bind();
+    next.load(rows, 'a');
+    next.load(rows, 'b');
+    await new Promise(done => setImmediate(done));
+    assert.deepEqual(offsets, [-0.05]);
+    next.load(rows, 'a');
+    el('earlier').click();
+    await next.flush();
+    assert.equal(next.offset, -0.05);
+    next.load(rows, 'a');
+    await new Promise(done => setImmediate(done));
+    assert.equal(next.offset, -0.05);
+});
 
 test('manual offsets take priority; track version and lyric changes invalidate the record', async t => {
     const {sync,rows,el,workers,change} = fixture(t);

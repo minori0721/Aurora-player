@@ -69,11 +69,37 @@
 #sync-panel :disabled { cursor: default; opacity: .55; }
 #sync-panel fieldset:disabled :disabled { opacity: 1; }
 #sync-panel [hidden] { display: none; }
+.settings-pages, .storage-actions { display: flex; gap: 6px; margin: 8px 0; }
+.settings-pages { border-radius: 8px; padding: 3px; background: rgba(44,62,80,.07); }
+.settings-pages button, .storage-actions button { flex: 1; }
+.settings-pages button {
+    border: none; border-radius: 6px; min-height: 38px; cursor: pointer;
+    background: transparent; color: var(--text-sub); font: inherit; font-size: .9rem;
+}
+.settings-pages button:hover { color: var(--text-main); }
+.settings-pages [aria-pressed="true"] { color: var(--text-main); background: white; box-shadow: 0 1px 4px #20304015; }
+#storage-settings p, #storage-settings small { color: var(--text-sub); font-size: .8rem; line-height: 1.5; }
+#storage-settings p { margin: 6px 0; }
+#storage-settings small { display: block; font-variant-numeric: tabular-nums; }
+#storage-settings .panel-row { gap: 4px; font-size: .9rem; padding: 3px 0; }
+#storage-settings input[type=checkbox] { width: 18px; height: 18px; accent-color: #248453; }
+.storage-cache { border-block: 1px solid var(--border); padding: 6px 0; margin: 10px 0; }
+#storage-protection { margin-top: 10px; border-top: 1px solid var(--border); }
+#storage-protection summary { color: var(--text-sub); font-size: .875rem; line-height: 44px; cursor: pointer; }
+#storage-protection summary:is(:hover, :focus-visible), #storage-protection[open] summary { color: var(--text-main); }
+#storage-protection p { margin-top: 0; }
+#storage-status { display: block; font-size: .85rem; overflow-wrap: anywhere; }
+#storage-status:not(:empty) { padding: 6px 0; font-weight: 600; }
 #sync-range { width: 100%; margin: 6px 0; height: 28px; accent-color: #248453; }
 #sync-earlier, #sync-later { touch-action: none; user-select: none; }
 #sync-track + .panel-row { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
 #sync-sheet-body .panel-row { min-height: 40px; flex-wrap: wrap; }
 @media (max-width: 900px) {
+    #sync-panel.bottom-sheet-ready .bottom-sheet-body { gap: 4px; padding-block: 6px 12px; }
+    .settings-pages { margin: 4px 0; }
+    .settings-pages button { min-height: 44px; }
+    .storage-cache { margin: 6px 0; padding: 2px 0; }
+    #storage-settings .panel-row { padding: 0; }
     #sync-panel .glass-btn { min-height: 44px; padding: 0 10px; }
     #sync-panel input[type="number"] { font-size: 16px; width: 68px; }
 }

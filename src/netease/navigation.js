@@ -6,6 +6,7 @@ export function createBrowser({
     content: contentService,
     dom: domService,
     myPlaylists: myPlaylistsService,
+    onlinePlaylist,
     publicProfile: publicProfileService,
     panels: panelsService
 } = {}) {
@@ -25,10 +26,41 @@ export function createBrowser({
         lastMusicPosition: null,
         lastNonMusicHash: '',
         lastSearchRoute: null,
-        restoringHistory: false,
+        visit: {},
         sessionSeed: 0,
         closingSessionId: ''
     };
+
+    const scroll = domService.neteaseBrowserScroll;
+    const visits = new Map();
+    let sessionId = '', lastDepth = 0, reopen = null, rendering = false;
+    const back = () => document.getElementById('netease-nav-back');
+    const forward = () => document.getElementById('netease-nav-forward');
+    const topButton = () => document.getElementById('music-top');
+
+    function enter(state, pushed = false) {
+        if (!state) return;
+        if (sessionId !== state.sessionId) {
+            visits.clear();
+            sessionId = state.sessionId;
+            lastDepth = state.depth;
+        }
+        if (pushed) {
+            for (const depth of visits.keys()) if (depth >= state.depth) visits.delete(depth);
+            lastDepth = state.depth;
+        }
+        lastDepth = Math.max(lastDepth, state.depth);
+        if (!visits.has(state.depth)) visits.set(state.depth, { scrollTop: state.scrollTop });
+        musicBrowserState.visit = visits.get(state.depth);
+        back().disabled = state.depth === 0;
+        forward().disabled = state.depth >= lastDepth;
+    }
+
+    function updateTop() {
+        const button = topButton();
+        if (button.hidden && scroll.scrollTop > scroll.clientHeight * 1.5) button.hidden = false;
+        if (scroll.scrollTop < scroll.clientHeight * .5) button.hidden = true;
+    }
 
     function createMusicSessionId() {
         musicBrowserState.sessionSeed++;
@@ -58,8 +90,10 @@ export function createBrowser({
         try {
             const current = ensureMusicHistoryState() || {};
             const loginReturn = musicBrowserState.authReturnContext;
-            const scrollTop = loginReturn?.hash === window.location.hash ? loginReturn.scrollTop : domService.neteaseBrowserScroll.scrollTop;
+            const scrollTop = loginReturn?.hash === window.location.hash ? loginReturn.scrollTop
+                : rendering ? musicBrowserState.visit.scrollTop : domService.neteaseBrowserScroll.scrollTop;
             musicBrowserState.lastMusicPosition = { hash: window.location.hash, scrollTop };
+            musicBrowserState.visit.scrollTop = scrollTop;
             const state = { ...(history.state || {}), auroraMusic: { ...current, scrollTop, routeHash: window.location.hash } };
             history.replaceState(state, '', window.location.href);
         } catch (_) {}
@@ -110,6 +144,7 @@ export function createBrowser({
         if (!preserveSameArtistRequests) abortMusicNavigationRequests();
         const controller = new AbortController();
         const token = ++musicBrowserState.navToken;
+        rendering = true;
         const hash = window.location.hash;
         musicBrowserState.controller = controller;
         musicBrowserState.navigationControllers.add(controller);
@@ -148,6 +183,8 @@ export function createBrowser({
             } else if (route.kind === 'playlist-import') {
                 contentService.restorePlaylistPreviewContext();
                 setMusicBrowserTab('playlist');
+                if (route.id && !options.loadingPreview) await onlinePlaylist.showPreview(route.id);
+                else if (!route.id && onlinePlaylist) onlinePlaylist.hidePreview();
             } else if (route.kind === 'playlist-mine') {
                 setMusicBrowserTab('mylist');
                 if (authService.neteaseUser) await myPlaylistsService.loadMyPlaylists({ signal: controller.signal });
@@ -181,7 +218,11 @@ export function createBrowser({
         musicBrowserState.navigationControllers.delete(controller);
         requestAnimationFrame(() => {
             if (currentMusicNavigationIs(token, hash) && (!progressive || !domService.neteaseBrowserScroll.scrollTop)) {
-                domService.neteaseBrowserScroll.scrollTop = Math.max(0, Number(restoreScroll) || 0);
+                scroll.scrollTop = Math.max(0, Number(restoreScroll) || 0);
+            }
+            if (currentMusicNavigationIs(token, hash)) {
+                rendering = false;
+                updateTop();
             }
         });
         contentService.updateMusicMiniPlayer();
@@ -192,13 +233,9 @@ export function createBrowser({
         const hash = buildMusicHash(route);
         const url = window.location.href.split('#')[0] + hash;
         const current = getMusicHistoryState();
-        const currentRoute = parseMusicRoute();
-        const sameArtistViewSwitch = currentRoute?.kind === 'artist'
-            && route?.kind === 'artist'
-            && Number(currentRoute.id) === Number(route.id)
-            && currentRoute.view !== route.view;
-        const replace = options.replace ?? sameArtistViewSwitch;
         const beginsSession = options.newSession || !window.location.hash.startsWith(MUSIC_ROUTE_PREFIX) || !current;
+        if (!beginsSession && !options.replace && hash === window.location.hash) return;
+        const replace = !!options.replace;
         const musicState = beginsSession ? {
             sessionId: createMusicSessionId(), depth: 0, scrollTop: Math.max(0, Number(options.restoreScroll) || 0),
             parentUrl: options.parentUrl || window.location.href,
@@ -213,11 +250,18 @@ export function createBrowser({
         const state = { ...(history.state || {}), auroraMusic: musicState };
         if (replace) history.replaceState(state, '', url);
         else history.pushState(state, '', url);
-        renderMusicRoute(parseMusicRoute(hash), options.restoreScroll || 0);
+        enter(musicState, !replace);
+        return renderMusicRoute(parseMusicRoute(hash), options.restoreScroll || 0, options);
     }
 
     function openMusicBrowser() {
         document.getElementById('toggle-netease-panel').setAttribute('aria-expanded', 'true');
+        if (reopen && reopen.parentUrl === window.location.href) {
+            const distance = reopen.depth + 1;
+            reopen = null;
+            history.go(distance);
+            return;
+        }
         if (window.location.hash.startsWith(MUSIC_ROUTE_PREFIX)) {
             renderMusicRoute(parseMusicRoute(), history.state?.auroraMusic?.scrollTop || 0);
             return;
@@ -250,6 +294,7 @@ export function createBrowser({
             const state = ensureMusicHistoryState();
             musicBrowserState.closingSessionId = state?.sessionId || '';
             if (state?.hasParentEntry && history.length > 1) {
+                reopen = state;
                 history.go(-(Math.max(0, Number(state.depth) || 0) + 1));
             } else {
                 const fallback = state?.parentUrl || window.location.href.split('#')[0];
@@ -274,9 +319,11 @@ export function createBrowser({
             musicBrowserState.closingSessionId = '';
             return;
         }
-        ensureMusicHistoryState();
+        reopen = null;
+        const state = ensureMusicHistoryState();
         if (musicBrowserState.renderedHash === window.location.hash && domService.neteasePanel.classList.contains('show')) return;
-        renderMusicRoute(route, history.state?.auroraMusic?.scrollTop || 0);
+        enter(state);
+        renderMusicRoute(route, musicBrowserState.visit.scrollTop || 0);
     }
 
     let initialized = false;
@@ -297,11 +344,20 @@ export function createBrowser({
 
             document.getElementById('netease-nav-back').onclick = () => {
                 const state = ensureMusicHistoryState();
-                if (state && Number(state.depth) > 0) history.back();
-                else closeMusicBrowser();
+                if (state && Number(state.depth) > 0) { saveMusicScrollState(); history.back(); }
             };
 
-            document.getElementById('netease-nav-forward').onclick = () => history.forward();
+            forward().onclick = () => {
+                if (!forward().disabled) { saveMusicScrollState(); history.forward(); }
+            };
+            scroll.addEventListener?.('scroll', () => {
+                if (!rendering && !musicBrowserState.authReturnContext && domService.neteasePanel.classList.contains('show')) {
+                    musicBrowserState.visit.scrollTop = scroll.scrollTop;
+                }
+                updateTop();
+            }, { passive: true });
+            topButton().onclick = () => scroll.scrollTo({ top: 0,
+                behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 
             domService.neteasePanel.addEventListener('click', event => {
                 if (event.target === domService.neteasePanel) closeMusicBrowser();

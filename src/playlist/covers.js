@@ -26,7 +26,7 @@ export function createPlaylistCovers({ root, container }, env = window) {
     let frame = null, wakeTimer = null, wakeAt = Infinity;
     let jumpUntil = 0, lastScrollAt = -Infinity, reclaimed = 0, initialized = false, disposed = false;
     const now = () => env.performance.now();
-    const isOpen = () => !disposed && root.classList.contains('show') && !env.document.hidden;
+    const isOpen = () => !disposed && root.classList.contains('show') && !root.classList.contains('history-mode') && !env.document.hidden;
     const current = (img, src = img.dataset.coverSrc) => img.isConnected
         && img.dataset.coverGeneration === String(generation) && !!src && img.dataset.coverSrc === src;
     const filtered = img => {
