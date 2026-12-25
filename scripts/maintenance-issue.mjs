@@ -24,6 +24,9 @@ export async function syncThread(request, existing, title, body, state = 'open')
     if (!existing) {
         if (state === 'open') await request('issues', 'POST', { title, body });
     } else if (existing.state !== state || existing.body !== body || existing.title !== title) {
-        await request('issues/' + existing.number, 'PATCH', { title, body, state });
+        // A content refresh must not undo a maintainer's concurrent reopen or close.
+        const patch = { title, body };
+        if (existing.state !== state) patch.state = state;
+        await request('issues/' + existing.number, 'PATCH', patch);
     }
 }
