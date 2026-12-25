@@ -1,4 +1,5 @@
 import { formatFailures, formatSampleMetrics } from './update-match-sources.mjs';
+import { directoryStatus, directorySummary } from './check-match-sources.mjs';
 
 const labels = { balanced: '普通', lossless: '无损', hires: 'Hi-Res', alignment: '歌词取样' };
 const percent = rate => `${(rate * 100).toFixed(1)}%`;
@@ -87,6 +88,9 @@ export function formatWeeklySourceReport(result) {
     const lines = ['## 每周音源报告', '', '**' + changes(result).join('，') + '**', ''];
     if (reason) lines.push(`检测未完成：${reason}。`, '');
     const directory = history[0]?.directory;
+    for (const day of history) {
+        if (directoryStatus(day.directory) !== 'ok') lines.push(`- ${day.day}：${directorySummary(day.directory)}`, '');
+    }
     if (directory?.fallback) lines.push('自有目录不可用，按已配置名单检测，暂停增删。', '');
     if (directory?.communityUnavailable) lines.push('社区目录不可用，跳过社区对比。', '');
     else if (directory?.communityOnly?.length) lines.push('社区候选（仅供参考）：' + directory.communityOnly.join('、'), '');

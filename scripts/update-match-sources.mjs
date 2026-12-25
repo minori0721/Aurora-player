@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { checkMatchSources } from './check-match-sources.mjs';
+import { checkMatchSources, directoryStatus, directorySummary } from './check-match-sources.mjs';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { MATCH_SOURCE_ORDERS, MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
 import { parseFlacStreamInfoFromBuffer } from '../src/audio/quality.js';
@@ -298,14 +298,15 @@ export function renderSourceCatalog(orders) {
 
 export async function runSourceAudit({ apiBase = DEFAULT_CONFIG.API_BASE_URL, fetchImpl = fetch,
     delayMs = 700, samples = selectDailySamples(), orders = MATCH_SOURCE_ORDERS, origin = DEFAULT_ORIGIN,
-    concurrency = 1, deadlineMs = 12 * 60000, onProgress } = {}) {
+    concurrency = 1, deadlineMs = 12 * 60000, onProgress, githubToken, onDirectory } = {}) {
     if (![1, 2].includes(concurrency)) throw fail('INVALID_CONCURRENCY');
     const started = performance.now();
     const base = publicUrl(apiBase);
     origin = publicUrl(origin).origin;
     if (base.search || base.hash) throw fail('INVALID_API_BASE');
-    const upstream = await checkMatchSources(fetchImpl, orders);
+    const upstream = await checkMatchSources(fetchImpl, orders, { token: githubToken });
     const directory = { ...upstream, tested: [...new Set([...upstream.available, ...upstream.missing])] };
+    onDirectory?.(directory);
     if (!directory.tested.length || directory.tested.length > MAX_SOURCES) throw fail('SOURCE_COUNT_LIMIT');
     const detail = await apiJson(fetchImpl, base.href, '/song/detail', { ids: samples.map(sample => sample.id).join(',') });
     const verified = samples.flatMap(sample => {
@@ -337,15 +338,16 @@ export async function runSourceAudit({ apiBase = DEFAULT_CONFIG.API_BASE_URL, fe
 
 export function formatSourceReport(result, { daily = false } = {}) {
     const lines = ['## 音源目录与优先级检查', '', `状态：${result.status}${result.reason ? `（${result.reason}）` : ''}`, ''];
+    lines.push('**' + directorySummary(result.directory) + '**', '');
+    if (result.directory?.fallback) lines.push('自有目录不可用，按已配置名单检测，暂停增删。', '');
+    if (result.directory?.communityUnavailable) lines.push('社区目录不可用，跳过社区对比。', '');
     if (result.apiHost) lines.push(`测试 API：${result.apiHost}`, '');
     if (result.origin) lines.push(`跨域来源：${result.origin}`, '');
     lines.push('| 来源 | 可读且长度匹配 | MP3 | FLAC | 高精度 FLAC | 耗时中位数 |', '| --- | ---: | ---: | ---: | ---: | ---: |');
     for (const item of result.metrics || []) lines.push(`| ${item.source} | ${item.successes}/${item.attempts} | ${item.mp3} | ${item.flac} | ${item.hires} | ${item.medianMs === null ? '-' : `${item.medianMs}ms`} |`);
     lines.push(...formatFailures(result.metrics || []), ...formatSampleMetrics(result.metrics || []));
-    if (result.directory?.fallback) lines.push('', '自有目录不可用，按已配置名单检测，暂停增删。');
-    if (result.directory?.missing.length) lines.push('', `自有目录缺少，继续检测：${result.directory.missing.join('、')}`);
-    if (result.directory?.communityUnavailable) lines.push('', '社区目录不可用，跳过社区对比。');
-    else if (result.directory?.communityOnly?.length) lines.push('', '社区候选（仅供参考）：' + result.directory.communityOnly.join('、'));
+    if (result.directory?.missing?.length) lines.push('', `自有目录缺少，继续检测：${result.directory.missing.join('、')}`);
+    if (result.directory?.communityOnly?.length) lines.push('', '社区候选（仅供参考）：' + result.directory.communityOnly.join('、'));
     if (result.samples) lines.push('', `样本：${result.samples.map(sample => `${sample.name}（${sample.id}）`).join('、')}`);
     if (!daily && result.status === 'ready') {
         lines.push('', '### 建议顺序', '');
@@ -365,12 +367,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (daily && process.argv.includes('--write')) throw fail('DAILY_WRITE_NOT_ALLOWED');
     const apiBase = process.env.SOURCE_CHECK_API_URL || process.env.API_BASE_URL || DEFAULT_CONFIG.API_BASE_URL;
     const origin = process.env.SOURCE_CHECK_ORIGIN || DEFAULT_ORIGIN;
-    let result;
+    let result, observedDirectory;
     try {
         result = await runSourceAudit({ apiBase, origin, concurrency: daily ? 2 : 1, samples: selectDailySamples(now),
+            githubToken: process.env.GITHUB_TOKEN,
+            onDirectory(value) { observedDirectory = value; },
             onProgress(row) { console.log(`${row.source} / ${row.id}: ${row.ok ? '通过' : row.reason}`); } });
     } catch (error) {
-        result = { status: 'inconclusive', reason: errorCode(error), changed: false };
+        result = { status: 'inconclusive', reason: errorCode(error), changed: false, directory: observedDirectory };
+    }
+    result.directoryStatus = directoryStatus(result.directory);
+    if (process.env.GITHUB_ACTIONS && result.directoryStatus === 'degraded') {
+        console.warn('::warning title=音源目录读取降级::' + directorySummary(result.directory));
     }
     if (daily) {
         result = { ...result, schemaVersion: SOURCE_AUDIT_VERSION, recordedAt: now.toISOString(), day: sourceDay(now),
@@ -389,7 +397,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         if (process.argv.includes('--write')) await fs.writeFile(path.join(ROOT, 'src/netease/match-sources.js'), candidate);
     } else await fs.rm(path.join(directory, 'match-sources.js'), { force: true });
     if (process.env.GITHUB_OUTPUT) await fs.appendFile(process.env.GITHUB_OUTPUT,
-        `status=${result.status}\nchanged=${!!result.changed}\nweekly=${new Date(sourceDay(now)).getUTCDay() === 1}\n`);
+        `status=${result.status}\ndirectory=${result.directoryStatus}\nchanged=${!!result.changed}\nweekly=${new Date(sourceDay(now)).getUTCDay() === 1}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, report);
     console.log(report);
     if (result.status !== 'ready') process.exitCode = 2;

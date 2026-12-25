@@ -104,6 +104,10 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 
 自有目录取自 `minori0721/api-enhanced` 的 `vendor/unblockmusic-utils/modules/`。日检覆盖自有目录和当前名单的并集。自有目录不可用时只实测当前名单；普通、无损和 Hi-Res 各自在原名单内排序，歌词取样保留原名单及顺序。`MoeFurina/UnblockNeteaseMusic-utils` 的模块和 YAML 仅提供社区候选名称；缺失时单独标注。旧目录记录沿用相同的日期、站点、API 和样本校验。日检无结论或周报样本不足时 Actions 标红。周一即使当天采样失败也尝试汇总，只有有效结果才能生成更新提议。
 
+采样步骤用 Actions 自带的只读 `GITHUB_TOKEN` 请求 GitHub 目录，不跟随重定向，不向音乐 API 或文件地址传递凭据。本地未配置时匿名读取。每个目录或 YAML 请求独立限时 15 秒；网络错误、超时、HTTP 408 或 5xx 等待 1 秒后只重试该项一次，限流、权限错误、404 和无效数据不反复请求。
+
+日报将目录状态（`ok` 正常、`recovered` 重试恢复、`degraded` 降级、`unknown` 未取得结果）与采样结论分开。目录降级会产生 Actions 警告，有效采样仍可显示成功；日报和周报列出受影响的目录、错误类型和重试结果，不记录原始错误正文。目录诊断字段不参与权重、排序或 PR 门槛。
+
 `match-sources.yml` 每天北京时间 11:00 触发一次短测，周一当日检测完成后汇总最近七天；也可在 Actions 的 `Update music sources` 手动运行，周一手动运行会同时汇总。工作流仅使用默认分支，实际启动时间取决于 GitHub 调度。
 
 每日批量核验当天样本的公开 VIP 属性和时长。中、日、英各一首固定基准曲，另外从九首轮换曲中每天取三首，三天覆盖十二首。测试 API 优先取仓库变量 `SOURCE_CHECK_API_URL`，其次是 `API_BASE_URL`，都未设置时使用项目默认 API；不使用账号凭据。CDN 检查携带播放器的 Origin，站点来源取 `SOURCE_CHECK_ORIGIN`，默认 `https://music.moerika.com`。

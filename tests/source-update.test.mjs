@@ -139,6 +139,29 @@ test('end-to-end audit uses the deployed API, validates small headers and report
     assert.doesNotMatch(formatSourceReport(result), /synthetic-signed-secret|https:\/\/cdn/);
 });
 
+test('catalog degradation never forwards the GitHub token or repeats API and CDN probes', async () => {
+    const f = network(), github = [];
+    const result = await runSourceAudit({ apiBase: 'https://api.test', delayMs: 0, samples: f.samples,
+        orders: orders(['ddyr', 'msls']), githubToken: 'example-private',
+        fetchImpl(raw, options) {
+            if (new URL(raw).hostname !== 'api.github.com') return f.fetchImpl(raw, options);
+            github.push(options.headers.Authorization);
+            return new Response('secret', { status: raw.includes('/vendor/') ? 429 : 404 });
+        } });
+    assert.deepEqual(github, ['Bearer example-private', 'Bearer example-private']);
+    assert.equal(result.status, 'ready');
+    assert.deepEqual(result.directory.tested, ['ddyr', 'msls']);
+    assert.equal(result.rows.length, 4);
+    assert.equal(f.calls.filter(call => call.url.pathname === '/song/detail').length, 1);
+    assert.equal(f.calls.filter(call => call.url.pathname === '/song/url/match').length, 4);
+    assert.equal(f.calls.filter(call => call.url.hostname === 'cdn.test').length, 4);
+    assert.ok(f.calls.every(call => !call.options.headers?.Authorization));
+    const report = formatSourceReport(result, { daily: true });
+    assert.match(report, /目录降级.*限流（HTTP 429）.*社区目录：HTTP 404/);
+    assert.match(report, /暂停增删/);
+    assert.doesNotMatch(report + JSON.stringify(result), /example-private|secret/);
+});
+
 test('API-wide rate limiting stops the remaining matrix and never proposes an update', async () => {
     const f = network(); let matches = 0;
     const fetchImpl = (raw, options) => {

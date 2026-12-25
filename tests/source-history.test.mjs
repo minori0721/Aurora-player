@@ -33,6 +33,45 @@ test('catalog migration reuses old observations, but never retires providers on 
     assert.equal(validateSourceSnapshot({ ...records[0], upstream: 'unknown' }), null);
 });
 
+test('old and new daily diagnostics keep the same weekly candidate and PR title on fallback', () => {
+    const records = week(age => snapshot(age, { a: 3, b: 6, c: 6 }));
+    records[0].directory.fallback = true;
+    records[1].directory.communityUnavailable = true;
+    const options = { now: NOW, orders: orders(['a', 'b']) };
+    const baseline = planWeeklySourceUpdate(records, options);
+    records[0].directory.diagnostics = { primary: ['TIMEOUT', 'HTTP_503'], other: ['untrusted'] };
+    records[1].directory.diagnostics = { config: ['HTTP_404'], primary: ['HTTP_403\n::error::untrusted'] };
+    records[2].directory.diagnostics = { community: ['NETWORK', 'OK'] };
+    const result = planWeeklySourceUpdate(records, options);
+    assert.equal(result.status, 'ready');
+    assert.equal(result.days, 7);
+    assert.equal(result.changed, true);
+    assert.deepEqual(result.orders.balanced, ['b', 'a', null]);
+    assert.deepEqual(result.orders, baseline.orders);
+    assert.deepEqual(result.metrics, baseline.metrics);
+    assert.equal(weeklyTitle(result), weeklyTitle(baseline));
+    const report = formatWeeklySourceReport(result);
+    assert.match(report, /2026-11-09：目录降级.*超时.*HTTP 503/);
+    assert.match(report, /2026-11-08：目录降级.*sources.yaml：HTTP 404/);
+    assert.match(report, /2026-11-07：目录重试恢复.*网络错误/);
+    assert.doesNotMatch(report + JSON.stringify(result), /untrusted/);
+});
+
+test('community-only outages still allow proven candidates but inconclusive samples still block proposals', () => {
+    const records = week(age => snapshot(age, { a: 6, b: 5, c: 6 }));
+    const options = { now: NOW, orders: orders(['a', 'b']) };
+    records[0].directory.communityUnavailable = true;
+    records[0].directory.diagnostics = { community: ['RATE_LIMITED_403'] };
+    const result = planWeeklySourceUpdate(records, options);
+    assert.equal(result.status, 'ready');
+    assert.ok(result.orders.balanced.includes('c'));
+    records[0].status = 'inconclusive';
+    const failed = planWeeklySourceUpdate(records, options);
+    assert.equal(failed.status, 'inconclusive');
+    assert.equal(failed.changed, false);
+    assert.match(formatWeeklySourceReport(failed), /目录降级.*限流/);
+});
+
 test('Shanghai day boundaries and rotating samples keep three anchors and cover twelve songs', () => {
     assert.equal(sourceDay('2026-11-08T15:59:59Z'), '2026-11-08');
     assert.equal(sourceDay('2026-11-08T16:00:00Z'), '2026-11-09');

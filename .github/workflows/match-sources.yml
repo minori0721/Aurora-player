@@ -33,6 +33,7 @@ jobs:
         id: sources
         run: npm run sources:audit -- --daily
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           SOURCE_CHECK_API_URL: ${{ vars.SOURCE_CHECK_API_URL || vars.API_BASE_URL }}
           SOURCE_CHECK_ORIGIN: ${{ vars.SOURCE_CHECK_ORIGIN || 'https://music.moerika.com' }}
       - name: Keep daily observations

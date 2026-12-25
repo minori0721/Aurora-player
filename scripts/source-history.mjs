@@ -1,4 +1,5 @@
 import { MATCH_SOURCE_ORDERS, MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
+import { directoryDiagnostics } from './check-match-sources.mjs';
 import { SOURCE_AUDIT_VERSION, sourceDay, highPrecision, summarizeSources, canSample, failureReason, isMeasured } from './update-match-sources.mjs';
 export { formatWeeklySourceReport, weeklyTitle } from './source-report.mjs';
 
@@ -18,7 +19,11 @@ export function validateSourceSnapshot(raw) {
     try { if (new URL(raw.origin).origin !== raw.origin) return null; } catch { return null; }
     const envelope = { schemaVersion: SOURCE_AUDIT_VERSION, upstream: MATCH_SOURCE_UPSTREAM, recordedAt: raw.recordedAt,
         day: raw.day, apiHost: raw.apiHost, origin: raw.origin };
-    if (raw.status === 'inconclusive') return { ...envelope, status: 'inconclusive', directory: { available: [] }, samples: [], rows: [] };
+    const checks = { fallback: raw.directory?.fallback === true,
+        communityUnavailable: raw.directory?.communityUnavailable === true,
+        diagnostics: directoryDiagnostics(raw.directory?.diagnostics) };
+    if (raw.status === 'inconclusive') return { ...envelope, status: 'inconclusive',
+        directory: { available: [], ...checks }, samples: [], rows: [] };
     const available = raw.directory?.available;
     const tested = raw.directory?.tested ?? available;
     if (!Array.isArray(tested) || tested.length > 12 || !tested.every(sourceName) || new Set(tested).size !== tested.length) return null;
@@ -54,8 +59,7 @@ export function validateSourceSnapshot(raw) {
     const rateLimited = rows.some(row => row.reason === 'API_RATE_LIMITED');
     const usable = raw.status === 'ready' && complete && !rateLimited && rows.some(row => row.ok);
     return { ...envelope, status: usable ? 'ready' : 'inconclusive',
-        directory: { available: [...available], tested: [...tested], fallback: raw.directory.fallback === true,
-            communityUnavailable: raw.directory.communityUnavailable === true,
+        directory: { available: [...available], tested: [...tested], ...checks,
             communityOnly: Array.isArray(raw.directory.communityOnly)
                 ? raw.directory.communityOnly.filter(sourceName).slice(0, 24) : [] },
         samples: raw.samples.map(sample => ({ id: sample.id })), rows };
