@@ -32,6 +32,10 @@ export function createMediaTransport(url, { element = document.createElement('au
     });
     listen('durationchange', () => { if (!disposed) callbacks.duration?.(); });
     listen('playing', () => { if (!disposed) { lastProgress = performance.now(); callbacks.state?.('playing'); } });
+    listen('pause', () => {
+        // The browser also queues pause before ended, and a later play may have superseded it.
+        if (!disposed && element.paused && !element.ended && !element.error) callbacks.paused?.();
+    });
     listen('waiting', () => { if (!disposed) callbacks.state?.('loading'); });
     listen('seeking', () => { if (!disposed) { lastProgress = performance.now(); callbacks.state?.('loading'); callbacks.seek?.(); } });
     listen('seeked', () => {

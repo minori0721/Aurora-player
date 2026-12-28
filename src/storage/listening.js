@@ -45,8 +45,9 @@ export async function listeningStore(cache, update) {
         read.onsuccess = () => {
             entries = Array.isArray(read.result) ? read.result : [];
             if (update) {
-                entries = update(entries);
-                store.put(entries, key);
+                const next = update(entries);
+                if (next !== entries) store.put(next, key);
+                entries = next;
             }
         };
     });

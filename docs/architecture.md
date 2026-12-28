@@ -45,6 +45,8 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/storage/` | 请求缓存、IndexedDB 事务、播放列表持久化与数据迁移 |
 | `src/ui/storage.js`、`src/storage/backup.js`、`src/storage/backup-schema.js` | 存储设置、用量统计、备份字段校验与导入事务 |
 | `src/ui/`、`src/styles/` | 页面元素、弹层、控件、封面、渲染调度与样式 |
+| `src/ui/playback-view.js` | 将播放状态映射到主界面、迷你播放器、时间和缓冲指示，绑定播放方式选择器 |
+| `src/ui/visual-clock.js`、`frame-monitor.js`、`debug.js` | 特效绘制与采样节奏、可选的帧间隔统计和日志展示；诊断不启动独立动画循环 |
 | `src/ui/track-header.js` | 桌面多行标题位移、顶部工具栏间距与尺寸观察 |
 | `src/ui/toolbar-visibility.js` | 顶部工具栏的闲置隐藏、交互唤醒与焦点保护 |
 | `src/ui/bottom-sheet.js` | 手机智能分析、循环设定和设置面板共用的自由高度抽屉、边缘吸附、触摸与可视视口适配 |
@@ -68,6 +70,8 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 有事件绑定或启动副作用的模块提供可重复调用的 `initialize()`，绑定和启动逻辑仅执行一次。异步操作提交结果前校验曲目身份、播放令牌、账号代数或导航令牌。
 
 播放控制由 `playback.js` 维护。`playbackState` 是稳定的只读视图；本地与在线加载通过 `commitDecodedAudio()` 提交当前令牌的解码结果。键盘跳转调用 `seekAudio()` 保留播放状态，拖动进度条在松手时提交位置。精确功能共享完整准备任务，应用前校验曲目和操作版本。
+
+加载器通过 `prepareTrackLoad(load)` 接管当前任务，失败时通过 `reportPlaybackFailure(token, message)` 通知核心。队列只报告等待分页、结束等待和队列就绪等事件，不直接设置状态。新增界面响应放在 `playbackView`，不要在音频核心中操作 DOM。
 
 `queue.js` 通过 `replaceQueue()` 一次替换曲目、初选位置和导入身份。等待分页时保存歌单、曲目和暂停状态；新批次通知队列决定续播，手动切歌或替换队列清除等待。
 

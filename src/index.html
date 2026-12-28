@@ -21,7 +21,16 @@
 </head>
 <body id="body">
 
-    <div id="debug-console"><div>> 日志已就绪。</div></div>
+    <div id="debug-console">
+        <div class="debug-tools">
+            <div class="debug-actions">
+                <label><input type="checkbox" id="perf-toggle" autocomplete="off">性能诊断</label>
+                <button type="button" id="debug-close" aria-label="关闭日志" title="关闭日志">&times;</button>
+            </div>
+            <div id="perf-stats" hidden></div>
+        </div>
+        <div>> 日志已就绪。</div>
+    </div>
     <dialog id="preset-dialog" aria-labelledby="preset-title">
         <form method="dialog" id="preset-form">
             <h3 id="preset-title"></h3>

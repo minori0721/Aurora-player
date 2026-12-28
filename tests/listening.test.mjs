@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createListeningClock } from '../src/audio/listening.js';
 import { listeningEntry, listeningKey, listeningStore, recentEntries } from '../src/storage/listening.js';
 import { createMemoryIndexedDb } from './helpers/indexeddb.mjs';
+import { createListening } from '../src/playlist/listening.js';
+import { FakeElement, storage } from './helpers/host.mjs';
 
 function setup() {
     const records = [];
@@ -47,12 +49,52 @@ test('metadata distinguishes local paths and never persists files, handles, sign
     assert.equal(listeningEntry(null), null);
 });
 
-test('one local history keeps 300 distinct songs and supports removal and clearing across reloads', async () => {
-    const db = createMemoryIndexedDb();
-    const cache = { IDB_PLAYER_STORE: 'player-state', openIdb: () => new Promise(resolve => {
+function historyCache(db) {
+    return { IDB_PLAYER_STORE: 'player-state', openIdb: () => new Promise(resolve => {
         const request = db.open();
         request.onsuccess = () => resolve(request.result);
     }) };
+}
+
+test('history opt-out in another tab cancels timers and delayed writes without deleting existing entries', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const db = createMemoryIndexedDb(), cache = historyCache(db);
+    await listeningStore(cache, () => [{ key: 'keep' }]);
+    const toggle = new FakeElement(), key = 'aurora_record_history';
+    globalThis.window = new FakeElement();
+    globalThis.document = { getElementById: id => id === 'history-enable' ? toggle : new FakeElement() };
+    globalThis.localStorage = storage();
+    t.after(() => { delete globalThis.window; delete globalThis.document; delete globalThis.localStorage; });
+    const playback = { listeningTime: 0 };
+    const queue = { currentTrack: { netease: true, songId: 42, name: 'test' } };
+    const history = createListening({ playback, queue, cache, dom: { el: { plSidebar: new FakeElement() } } });
+    const notify = newValue => window.dispatchEvent({ type: 'storage', storageArea: localStorage, key, newValue });
+    const listen = id => {
+        history.sync(id, true);
+        playback.listeningTime += 5;
+        t.mock.timers.tick(5000);
+    };
+    history.initialize();
+    listen(1);
+    localStorage.setItem(key, 'off');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(db.stats.writes, 1);
+    history.sync(2, true);
+    notify('off');
+    assert.equal(toggle.checked, false);
+    localStorage.removeItem(key);
+    notify(null);
+    assert.equal(toggle.checked, true);
+    listen(2);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(db.stats.writes, 1);
+    listen(3);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual((await listeningStore(cache)).map(row => row.key), ['song:42', 'keep']);
+});
+
+test('one local history keeps 300 distinct songs and supports removal and clearing across reloads', async () => {
+    const db = createMemoryIndexedDb(), cache = historyCache(db);
     const seed = Array.from({ length: 300 }, (_, key) => ({ key }));
     await listeningStore(cache, () => seed);
     await listeningStore(cache, rows => recentEntries(rows, { key: 301 }));

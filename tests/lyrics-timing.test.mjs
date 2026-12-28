@@ -104,7 +104,7 @@ function renderer(t, cues = [.05, .4], mobile = false) {
     motion.matches = false;
     host.matchMedia = query => query.includes('reduced-motion') ? motion : {matches: mobile};
     let clock = 100, offset = clock, paused = 0, current = -1, frozen = false;
-    const basic = [], highlights = [];
+    const basic = [], highlights = [], reads = [];
     const playbackState = { isPlaying: true, duration: 20 };
     const getCurrentTime = () => playbackState.isPlaying && !frozen ? (clock - offset) / 1000 : paused;
     globals(t, { window: host, document: host.document, ColorThief: class {}, performance: { now: () => clock },
@@ -115,8 +115,8 @@ function renderer(t, cues = [.05, .4], mobile = false) {
     Object.defineProperty(el.currTime, 'textContent', { set() { basic.push(clock); } });
     const lyricService = {
         getNextLyricUpdateTime: () => cues[current + 1] ?? null,
-        refreshLyricHighlightAndCenter() {
-            const time = getCurrentTime();
+        refreshLyricHighlightAndCenter(force, time) {
+            assert.equal(time, getCurrentTime());
             let next = -1;
             while (next + 1 < cues.length && cues[next + 1] <= time) next++;
             if (next !== current) highlights.push({ at: clock, index: next });
@@ -128,7 +128,8 @@ function renderer(t, cues = [.05, .4], mobile = false) {
             assert.equal(data.length, this.frequencyBinCount);
             this.reads++; data.fill(160);
         } };
-    const render = createRender({ dom: { el }, playback: { playbackState, getCurrentTime, analyser, gainNode: { gain: { value: 1 } } }, lyrics: lyricService,
+    const render = createRender({ dom: { el }, playback: { playbackState, getCurrentTime() { reads.push(clock); return getCurrentTime(); },
+        analyser, gainNode: { gain: { value: 1 } } }, lyrics: lyricService,
         queue: { playlist: [] }, prefetch: { onPlaybackProgress() {} } });
     render.initialize();
     const frame = at => {
@@ -139,7 +140,7 @@ function renderer(t, cues = [.05, .4], mobile = false) {
     const status = (playing, time = getCurrentTime()) => {
         paused = time; offset = clock - time * 1000; playbackState.isPlaying = playing; render.scheduleRender(true);
     };
-    return { frame, render, highlights, basic, timers, frames, el, host, playbackState, analyser, motion,
+    return { frame, render, highlights, basic, timers, frames, el, host, playbackState, analyser, motion, reads,
         status, setCues(next) { cues = next; current = -1; }, freeze() { paused = getCurrentTime(); frozen = true; } };
 }
 
@@ -156,6 +157,7 @@ for (const [mode, hz, fps, mobile] of [
         for (let i = 0; i < hz; i++) f.frame(100 + i * 1000 / hz);
         assert.equal(f.host.__auroraPerf.canvasClearCount - start, fps);
         assert.equal(f.analyser.reads, 60);
+        assert.equal(f.reads.length, hz, 'one playback clock sample per visual frame');
         assert.ok(f.highlights[0].at >= 125 && f.highlights[0].at <= 125 + 1000 / hz);
     });
 }

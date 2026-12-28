@@ -137,6 +137,14 @@ test('effect enhancement initializes once and disposal restores the native fallb
     f.button('snow').click(); assert.equal(f.select.value, 'none');
 });
 
+test('toolbar moves as a unit but only its glass buttons fade', () => {
+    const css = fs.readFileSync(new URL('../src/styles/base.css', import.meta.url), 'utf8');
+    assert.match(css, /\.top-bar\s*\{[^}]*transition:\s*transform 220ms ease-out;/);
+    assert.doesNotMatch(css, /\.top-bar(?:\.toolbar-hidden)?\s*\{[^}]*opacity/);
+    assert.match(css, /\.top-bar\.toolbar-hidden \.glass-btn\s*\{[^}]*opacity:\s*0[;\s]/);
+    assert.match(css, /\.top-bar \.glass-btn\s*\{[^}]*transition:\s*var\(--button-motion\), opacity 180ms ease-out/);
+});
+
 test('desktop controls preserve the original corner radius and keep lyric modes in the playback row', () => {
     const html = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
     const base = fs.readFileSync(new URL('../src/styles/base.css', import.meta.url), 'utf8');

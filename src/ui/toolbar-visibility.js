@@ -25,6 +25,7 @@ export function createToolbarVisibility(options) {
             if (!ownsInert) { previousInert = !!toolbar.inert; ownsInert = true; }
             toolbar.inert = true;
             toolbar.classList.add('toolbar-hidden');
+            options.onHide?.();
         }
     }
     function activity() {

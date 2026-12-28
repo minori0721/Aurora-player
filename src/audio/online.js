@@ -60,7 +60,7 @@ export function createOnlinePlayback({
         const myPlayToken = existingPlayToken === null ? playbackService.beginPlaybackAction() : existingPlayToken;
         const load = playbackService.getPlaybackLoad(myPlayToken);
         const unlockVersion = playbackService.transportVersion;
-        playbackService.stopAudio(playbackService.playbackWantsPlay ? 'loading' : 'paused', { preserveLoad: true });
+        if (!playbackService.prepareTrackLoad(load)) return;
         analysisService.resetLoopAnalysisWorkerAudio();
         playbackService.resetPlaybackTimeline();
         loopService.resetLoopUI();
@@ -95,7 +95,7 @@ export function createOnlinePlayback({
         if (!playbackService.isPlaybackActionCurrent(myPlayToken)) return;
         if (!audioUnlocked && playbackService.playbackWantsPlay && playbackService.transportVersion === unlockVersion) {
             if (!cover) coversService.setMainCover();
-            playbackService.setPlaybackStatus('error', { error: '浏览器阻止了音频播放' });
+            playbackService.reportPlaybackFailure(myPlayToken, '浏览器阻止了音频播放');
             playbackService.releasePlaybackLoad(load);
             return;
         }
@@ -339,7 +339,7 @@ export function createOnlinePlayback({
                 : e.name === 'TypeError' && /fetch|network/i.test(e.message) ? '网络连接异常'
                 : e.message || String(e));
             lyricsService.showLyricStatus(message);
-            playbackService.setPlaybackStatus('error', { error: message });
+            playbackService.reportPlaybackFailure(myPlayToken, message);
         } finally {
             playbackService.releaseLoadRequest(controller);
             playbackService.releasePlaybackLoad(load);

@@ -215,7 +215,7 @@ test('a known owned first-page target can be collected without waiting for or du
 for (const temporary of [false, true]) {
     test(`persistence restores an idle NetEase collection target without audio playback, temporary=${temporary}`, async t => {
         const f = fixture(t, { shared: [playlist(9)] });
-        const localStorage = storage(), playback = { playbackState: { status: 'idle' }, setPlaybackStatus(status) { this.playbackState.status = status; } };
+        const localStorage = storage(), playback = { playbackState: { status: 'idle' }, queueReady() { this.playbackState.status = 'idle'; } };
         const queue = createQueue({ songActions: f.actions, content: { clearMusicQueueFeedback() {} } });
         const storedTrack = id => ({ type: 'netease', id, title: `Restored ${id}`, artists: [], album: {} });
         localStorage.setItem('aurora_playlist_snapshot_v3', JSON.stringify({ schema: 3, listId: 'restored', revision: 1,

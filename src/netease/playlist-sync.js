@@ -156,7 +156,7 @@ export function createPlaylistSync({
         if (!queue.isTemporary && (selected && next.includes(selected) && changed.includes(next.indexOf(selected))
             || structureChanged && playback.playbackState.status === 'idle')) refreshCurrent(previousCover);
         if (structureChanged) content.updateMusicMiniPlayer();
-        if (!next.length && !queue.isTemporary) playback.setPlaybackStatus('idle');
+        if (!next.length && !queue.isTemporary) playback.queueReady();
         persistence.schedulePlaylistStateSave(structureChanged);
         debug.log(plan.replace
             ? structureChanged ? `线上歌单已同步，共 ${snapshot.ids.length} 首；当前播放保持不变` : '线上歌单顺序未变化，已复用本地列表'
@@ -292,7 +292,7 @@ export function createPlaylistSync({
         queue.replaceBaseTracks([], -1);
         temporaryCurrent = null;
         updateBinding();
-        playback.stopAudio('idle');
+        playback.finishQueue();
         playlistView.renderPlaylist();
         content.updateMusicMiniPlayer();
         return true;

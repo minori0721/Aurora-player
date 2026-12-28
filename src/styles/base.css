@@ -48,8 +48,10 @@ body {
 
 #visual-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
 
-.top-bar { position: absolute; top: 20px; left: 20px; right: 20px; display: flex; justify-content: space-between; z-index: 100; transition: transform 220ms ease-out, opacity 180ms ease-out; }
-.top-bar.toolbar-hidden { transform: translateY(calc(-100% - 24px)); opacity: 0; pointer-events: none; }
+/* Fade the glass surfaces themselves: parent opacity changes their backdrop root. */
+.top-bar { position: absolute; top: 20px; left: 20px; right: 20px; display: flex; justify-content: space-between; z-index: 100; transition: transform 220ms ease-out; }
+.top-bar.toolbar-hidden { transform: translateY(calc(-100% - 24px)); pointer-events: none; }
+.top-bar.toolbar-hidden .glass-btn { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .top-bar { transition: none; } }
 .tool-group { display: flex; gap: 10px; }
 .glass-btn {
@@ -267,6 +269,11 @@ body {
 .lyric-line.active { color: var(--text-main); opacity: 1; transform: translateZ(0) scale(1.16); }
 .lyric-line[data-lyric-time] { min-width: 0; padding-inline: 2px; transform: none; transition: color 320ms ease, opacity 320ms ease; }
 .lyric-line.active[data-lyric-time] { transition-duration: 260ms; }
+@media (prefers-reduced-motion: no-preference) {
+    /* Keep the scaled text free to rasterize at its current size. */
+    .lyric-line[data-lyric-time].active,
+    .lyric-line[data-lyric-time]:has(+ .lyric-line.active) { will-change: opacity; }
+}
 .lyric-visual {
     position: relative; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
     font-size: calc(1.1rem * 1.16); transform: scale(0.8620689655);
@@ -372,8 +379,10 @@ body {
     display: flex; align-items: center; justify-content: center; position: relative;
 }
 .btn, .glass-btn, .playlist-fab {
-    transition: background-color var(--motion-feedback) ease, transform var(--motion-release) var(--motion-enter), box-shadow var(--motion-feedback) ease;
+    --button-motion: background-color var(--motion-feedback) ease, transform var(--motion-release) var(--motion-enter), box-shadow var(--motion-feedback) ease;
+    transition: var(--button-motion);
 }
+.top-bar .glass-btn { transition: var(--button-motion), opacity 180ms ease-out; }
 .btn:hover, .glass-btn:hover, .playlist-fab:hover { transition-duration: var(--motion-feedback); }
 .btn:hover {
     background: rgba(255, 255, 255, 0.5);
@@ -566,10 +575,18 @@ body.drag-on .drag-mask, body.import-scanning .drag-mask { opacity: 1; pointer-e
 #debug-console {
     position: fixed; top: 70px; left: 20px; width: 350px; max-height: 200px;
     background: rgba(0,0,0,0.85); color: #0f0; font-family: monospace; font-size: 11px;
-    overflow-y: auto; z-index: 9999; padding: 10px; border-radius: 8px;
+    overflow-y: auto; overflow-wrap: anywhere; z-index: 9999; padding: 0 10px 10px; border-radius: 8px;
     box-shadow: 0 10px 30px rgba(0,0,0,0.5); pointer-events: all;
     display: none; border: 1px solid rgba(255,255,255,0.2);
 }
+.debug-tools {
+    position: sticky; top: 0; margin: 0 -10px 6px; padding: 2px 10px;
+    background: #171b20; color: #f4f6f8; font: 13px/1.5 system-ui, sans-serif;
+}
+.debug-actions { display: flex; align-items: center; justify-content: space-between; }
+.debug-actions label { display: flex; align-items: center; gap: 7px; cursor: pointer; min-height: 34px; }
+#debug-close { border: none; background: none; color: inherit; font-size: 22px; width: 36px; height: 34px; cursor: pointer; }
+#perf-stats { white-space: pre-line; color: #c8e7fa; font-variant-numeric: tabular-nums; padding-bottom: 6px; }
 .log-warn { color: yellow; } .log-err { color: #ff5555; font-weight: bold; } .log-suc { color: #55ff55; font-weight: bold; }
 
 .vol-container { position: relative; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }

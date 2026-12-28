@@ -121,8 +121,8 @@ export function createLyricSync(playback, source, refresh, cache) {
             return tryRange(signal);
         }));
     }
-    function canApply(ms) {
-        const at = playback.getCurrentTime() * 1000;
+    function canApply(ms, position = playback.getCurrentTime()) {
+        const at = position * 1000;
         const lo = Math.min(at, at - ms), hi = Math.max(at, at - ms);
         if (hi + 180 < cues.lines[0][0]) return true;
         let lastEnd = 0;
@@ -286,8 +286,8 @@ export function createLyricSync(playback, source, refresh, cache) {
             return lastWrite;
         },
         get offset() { return record && !record.pending ? record.ms / 1000 : 0; },
-        checkGap() {
-            if (record?.pending && !document.hidden && canApply(record.ms)) {
+        checkGap(position) {
+            if (record?.pending && !document.hidden && canApply(record.ms, position)) {
                 record.pending = false;
                 applied(record.ms);
                 store();

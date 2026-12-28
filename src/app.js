@@ -1,4 +1,5 @@
 import { createPlayback } from './audio/playback.js';
+import { createPlaybackView } from './ui/playback-view.js';
 import { createListening } from './playlist/listening.js';
 import { createDownload } from './netease/download.js';
 import { createOnlinePlaylist } from './netease/playlist.js';
@@ -41,11 +42,12 @@ import { SYNC_WORKER_SOURCE } from 'aurora:sync-worker';
 
 // Install live interfaces before starting events or asynchronous initialization.
 const ports = createPorts([
-    'playback', 'download', 'onlinePlaylist', 'lyrics', 'auth', 'controls', 'debug',
+    'playback', 'playbackView', 'download', 'onlinePlaylist', 'lyrics', 'auth', 'controls', 'debug',
     'resolver', 'prefetch', 'transfer', 'analysis', 'loop', 'queue', 'render', 'imports',
     'cache', 'dom', 'panels', 'localPlayback', 'covers', 'metadata', 'api',
     'playlistView', 'listening', 'browser', 'myPlaylists', 'publicProfile', 'content', 'onlinePlayback', 'persistence', 'songDetails', 'songActions', 'cloud'
 ]);
+installPort(ports.playbackView, createPlaybackView(ports));
 installPort(ports.playback, createPlayback(ports));
 installPort(ports.download, createDownload(ports));
 installPort(ports.onlinePlaylist, createOnlinePlaylist(ports));
@@ -80,6 +82,7 @@ installPort(ports.songDetails, createSongDetails(ports));
 installPort(ports.songActions, createSongActions(ports));
 installPort(ports.cloud, createCloud({ ...ports, cloudWorkerSource: CLOUD_WORKER_SOURCE }));
 sealPorts(ports);
+ports.debug.initialize();
 ports.analysis.initialize();
 ports.playlistView.initialize();
 ports.listening.initialize();

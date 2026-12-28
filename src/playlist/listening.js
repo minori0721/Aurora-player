@@ -10,14 +10,18 @@ const byId = id => document.getElementById(id);
 export function createListening({ playback, queue, cache, playlistView, dom } = {}) {
     const root = dom.el.plSidebar, panel = byId('history-items'), list = byId('history-list');
     const status = byId('history-status'), clear = byId('history-clear');
-    let enabled = readPreference(SETTING) !== 'off', visible = false;
+    let enabled = readPreference(SETTING) !== 'off', recordingVersion = 0, visible = false;
     let input, token, entry, version = 0, entries = [], unavailable = false;
     let queueTop = 0, historyTop = 0;
     const timer = createListeningClock({
         clock: () => playback.listeningTime,
         record() {
-            const item = { ...entry, at: Date.now() };
-            void refresh(rows => recentEntries(rows, item));
+            const item = { ...entry, at: Date.now() }, started = recordingVersion;
+            void refresh(rows => {
+                // A storage event can arrive after the database opens, or after opt-in resumes.
+                if (!enabled || started !== recordingVersion || readPreference(SETTING) === 'off') return rows;
+                return recentEntries(rows, item);
+            });
         }
     });
 
@@ -210,11 +214,22 @@ export function createListening({ playback, queue, cache, playlistView, dom } = 
         byId('history-tab').onclick = () => select(true);
         const toggle = byId('history-enable');
         toggle.checked = enabled;
+        function setRecording(value) {
+            toggle.checked = enabled = value;
+            if (!enabled) {
+                recordingVersion++;
+                timer.discard();
+            }
+        }
         toggle.onchange = () => {
-            enabled = toggle.checked;
+            setRecording(toggle.checked);
             savePreference(SETTING, enabled ? null : 'off');
-            if (!enabled) timer.discard();
         };
+        window.addEventListener('storage', event => {
+            if ((event.key === SETTING || event.key === null) && event.storageArea === localStorage) {
+                setRecording(event.newValue !== 'off');
+            }
+        });
         clear.onclick = () => {
             if (window.confirm('清空此浏览器中的全部播放历史？')) void refresh(() => []);
         };

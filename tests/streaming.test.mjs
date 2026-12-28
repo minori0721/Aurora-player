@@ -2,6 +2,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMediaTransport, pcmSizeEstimate, readPlaybackPreference } from '../src/audio/media.js';
 import { createPlayback } from '../src/audio/playback.js';
+import { createPlaybackView } from '../src/ui/playback-view.js';
 import { createLoop } from '../src/audio/loop.js';
 import { FakeAudioContext, FakeElement, storage, withBaseQueue } from './helpers/host.mjs';
 
@@ -36,13 +37,14 @@ function fixture(t, mediaElement = new Media(), loadComplete) {
     let nextCalls = 0, fullCalls = 0;
     const queue = withBaseQueue({ playlist: [{ name: 'one' }, { name: 'two' }], curIdx: 0, playMode: 0, handleNext() { nextCalls++; } });
     const loop = { loopState: { active: false } };
-    const player = createPlayback({
+    const services = {
         prefetch: { syncBackgroundPrefetch() {} },
         dom: { el }, queue, loop, download: { setCurrentTrack() {} },
         analysis: { cancelPreviewTimer() {}, cancelLoopAnalysisRun() {} }, controls: { cancelProgressDrag() {}, syncToolbarVisibility() {} },
         lyrics: { cancelLocalLyricSession() {}, syncWordLyricPlayback() {} }, content: { updateMusicMiniPlayer() {} },
         onlinePlaylist: {}, debug: { log() {} }, render: { scheduleRender() {}, setPlaybackProgress() {} }
-    });
+    };
+    const player = createPlayback({ ...services, playbackView: createPlaybackView(services) });
     player.initialize();
     const token = player.beginPlaybackAction(), load = player.getPlaybackLoad(token);
     const media = createMediaTransport('https://audio.invalid/file.mp3', { element: mediaElement });
@@ -51,18 +53,23 @@ function fixture(t, mediaElement = new Media(), loadComplete) {
         fullCalls++;
         return loadComplete ? loadComplete() : Promise.resolve({ buffer: { duration: 120 } });
     } });
-    return { player, queue, loop, media, element: mediaElement, load, ready, get nextCalls() { return nextCalls; }, get fullCalls() { return fullCalls; } };
+    return { player, queue, loop, media, el, element: mediaElement, load, ready, get nextCalls() { return nextCalls; }, get fullCalls() { return fullCalls; } };
+}
+
+function setupLoop(f) {
+    const el = Object.fromEntries(['loopStart','loopEnd','loopEnable','loopMsg','markerA','markerB'].map(k => [k,new FakeElement()]));
+    const loop = createLoop({ dom: { el }, playback: f.player, queue: f.queue,
+        prefetch: { prefetchUpcomingNeteaseDetails() {}, prewarmNextNeteaseSongUrl() {} } });
+    Object.defineProperties(f.loop, Object.getOwnPropertyDescriptors(loop));
+    loop.initialize();
+    return { el, loop };
 }
 
 for (const action of ['fail', 'pause', 'switch', 'cancel', 'success', 'before-end']) {
     test('custom loop preparation near the end of a stream: ' + action, async t => {
         const pending = Promise.withResolvers();
         const f = fixture(t, new Media(), () => pending.promise);
-        const el = Object.fromEntries(['loopStart','loopEnd','loopEnable','loopMsg','markerA','markerB'].map(k => [k,new FakeElement()]));
-        const loop = createLoop({ dom: { el }, playback: f.player, queue: f.queue,
-            prefetch: { prefetchUpcomingNeteaseDetails() {} } });
-        Object.defineProperties(f.loop, Object.getOwnPropertyDescriptors(loop));
-        loop.initialize();
+        const { el, loop } = setupLoop(f);
         await f.ready;
         f.player.finishPlaybackLoad(f.load);
         f.player.releasePlaybackLoad(f.load);
@@ -169,6 +176,78 @@ test('stream playback begins without a full fetch or PCM decode; pause/resume ke
     assert.equal(f.player.getCurrentTime(), 27);
     await f.player.requestPlaybackPlay(); await tick();
     assert.equal(f.element.plays, 2); assert.equal(f.player.getCurrentTime(), 27);
+});
+
+test('buffering play is idempotent and the pause button preserves the live stream position', async t => {
+    const f = fixture(t); await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
+    f.element.currentTime = 45;
+    f.element.dispatchEvent({ type: 'waiting' });
+    assert.equal(f.el.playBtn.title, '暂停');
+    await f.player.requestPlaybackPlay();
+    assert.equal(f.element.plays, 1);
+    f.player.togglePlayback();
+    assert.equal(f.player.playbackState.status, 'paused');
+    assert.equal(f.element.paused, true);
+    assert.equal(f.el.playBtn.title, '播放');
+    await f.player.togglePlayback(); await tick();
+    assert.equal(f.player.getCurrentTime(), 45);
+    assert.equal(f.fullCalls, 0);
+});
+
+for (const resume of [false, true]) {
+    test('pause during stream fallback never restarts the failed element, resume=' + resume, async t => {
+        const pending = Promise.withResolvers();
+        const f = fixture(t, new Media(), () => pending.promise);
+        await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
+        f.element.currentTime = 45;
+        f.element.dispatchEvent({ type: 'error' }); await tick();
+        f.element.dispatchEvent({ type: 'pause' });
+        assert.equal(f.el.playBtn.title, '暂停');
+        f.player.togglePlayback();
+        assert.equal(f.player.playbackState.status, 'paused');
+        if (resume) f.player.togglePlayback();
+        await tick();
+        assert.equal(f.element.plays, 1);
+        pending.resolve({ buffer: { duration: 117 } }); await tick();
+        assert.equal(f.player.playbackState.status, resume ? 'playing' : 'paused');
+        if (!resume) await f.player.togglePlayback();
+        assert.equal(f.player.sourceNode.started[1], 45);
+        assert.equal(f.fullCalls, 1);
+    });
+}
+
+test('native pause updates transport but stale pause and end-of-track pause are ignored', async t => {
+    const f = fixture(t); await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
+    f.element.currentTime = 31;
+    f.element.pause();
+    f.element.dispatchEvent({ type: 'pause' });
+    assert.equal(f.player.playbackWantsPlay, false);
+    assert.equal(f.el.playBtn.title, '播放');
+    await f.player.togglePlayback(); await tick();
+    assert.equal(f.element.currentTime, 31);
+    f.element.dispatchEvent({ type: 'pause' });
+    assert.equal(f.player.playbackState.status, 'playing');
+    f.element.ended = true;
+    f.element.pause();
+    f.element.dispatchEvent({ type: 'pause' });
+    f.element.dispatchEvent({ type: 'ended' });
+    assert.equal(f.nextCalls, 1);
+});
+
+test('custom loop promotion uses decoded duration for markers, playback and automatic next', async t => {
+    const f = fixture(t, new Media(), async () => ({ buffer: { duration: 117 } }));
+    const { el, loop } = setupLoop(f);
+    await f.ready; f.player.finishPlaybackLoad(f.load); await tick();
+    f.element.currentTime = 20;
+    loop.applyLoop(10, 39); await tick();
+    assert.equal(f.player.playbackState.duration, 117);
+    assert.equal(f.el.totalTime.textContent, '01:57');
+    assert.equal(el.markerB.style.left, (39 / 117 * 100) + '%');
+    el.loopEnable.checked = false;
+    el.loopEnable.dispatchEvent({ type: 'change', target: el.loopEnable });
+    Audio.instances.at(-1).currentTime = 97;
+    f.player.sourceNode.onended();
+    assert.equal(f.nextCalls, 1);
 });
 
 test('a rejected native seek does not overwrite the last accepted pause position', async t => {

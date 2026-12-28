@@ -115,7 +115,7 @@ export function createOnlinePlaylist({
             const ownsQueue = queueService.ownsImport(data);
             if (data.cancelled && ownsQueue) {
                 const wasWaiting = queueService.cancelPlaylistAdvance(data);
-                if (wasWaiting && playbackService.playbackState.status === 'loading') playbackService.setPlaybackStatus('paused');
+                if (wasWaiting) playbackService.endPageWait();
             }
         }
         if (playlistLoadJob !== job || job.token !== _currentPlaylistLoadToken) return;

@@ -1,6 +1,7 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlayback } from '../src/audio/playback.js';
+import { createPlaybackView } from '../src/ui/playback-view.js';
 import { FakeAudioContext, FakeElement, withBaseQueue } from './helpers/host.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -11,9 +12,11 @@ beforeEach(() => {
 });
 
 test('account changes cancel a pending online load but leave playing transport alone', () => {
-    const { player } = fixture();
+    const { player, audio } = fixture();
+    const token = player.beginPlaybackAction();
+    const load = player.getPlaybackLoad(token);
+    player.prepareTrackLoad(load);
     const controller = player.beginLoadRequest();
-    player.setPlaybackStatus('loading');
     player.cancelAccountLoad();
     assert.equal(controller.signal.aborted, true);
     const next = player.beginLoadRequest();
@@ -21,7 +24,9 @@ test('account changes cancel a pending online load but leave playing transport a
     player.cancelAccountLoad();
     assert.equal(next.signal.aborted, true);
     assert.equal(player.playbackState.status, 'paused');
-    player.setPlaybackStatus('playing');
+    player.releasePlaybackLoad(load);
+    player.commitDecodedAudio(token, audio.decoded);
+    player.startAudio(0);
     player.cancelAccountLoad();
     assert.equal(player.playbackState.status, 'playing');
 });
@@ -30,14 +35,15 @@ function fixture() {
     const el = Object.fromEntries(['coverWrap', 'loadTip', 'playBtn', 'currTime', 'totalTime', 'bufferLine'].map(name => [name, new FakeElement()]));
     const queue = withBaseQueue({ playlist: [{ name: 'first' }, { name: 'second' }], curIdx: 0, playMode: 0, playlistPendingAdvance: false, handleNext() {} });
     const loop = { loopState: { active: false } };
-    const player = createPlayback({
+    const services = {
         prefetch: { syncBackgroundPrefetch() {} },
         dom: { el }, queue, loop, download: { setCurrentTrack() {} },
         analysis: { cancelPreviewTimer() {}, cancelLoopAnalysisRun() {} },
         controls: { cancelProgressDrag() {}, syncToolbarVisibility() {} }, lyrics: { cancelLocalLyricSession() {}, syncWordLyricPlayback() {} },
         content: { updateMusicMiniPlayer() {} }, onlinePlaylist: { currentPlaylistData: null },
         debug: { log() {} }, render: { scheduleRender() {}, setPlaybackProgress() {} }
-    });
+    };
+    const player = createPlayback({ ...services, playbackView: createPlaybackView(services) });
     player.initialize();
     return { player, queue, loop, audio: FakeAudioContext.instances.at(-1) };
 }
@@ -55,11 +61,30 @@ test('playback state is a stable live read-only view and stale decodes cannot co
     assert.equal(view, player.playbackState);
 });
 
-test('invalid internal playback status rejects without rewriting the current state', () => {
-    const { player } = fixture();
-    player.setPlaybackStatus('paused');
-    assert.throws(() => player.setPlaybackStatus('playng'), /Invalid playback status/);
+test('only current loads can take over; stale failures, page completion and restoration cannot override playback', () => {
+    const { player, audio } = fixture();
+    assert.equal('setPlaybackStatus' in player, false);
+    const old = player.getPlaybackLoad(player.beginPlaybackAction());
+    const token = player.beginPlaybackAction();
+    const load = player.getPlaybackLoad(token);
+    assert.ok(player.prepareTrackLoad(load));
+    player.reportPlaybackFailure(old.token, 'stale');
+    player.endPageWait();
+    player.queueReady();
+    assert.equal(player.playbackState.status, 'loading');
+    player.requestPlaybackPause();
+    assert.ok(player.prepareTrackLoad(load));
     assert.equal(player.playbackState.status, 'paused');
+    player.reportPlaybackFailure(token, 'failed');
+    assert.equal(player.playbackState.error, 'failed');
+    player.releasePlaybackLoad(load);
+    player.commitDecodedAudio(token, audio.decoded);
+    player.startAudio(0);
+    assert.equal(player.prepareTrackLoad(old), false);
+    player.queueReady();
+    player.reportPlaybackFailure(token, 'late');
+    assert.equal(player.playbackState.status, 'playing');
+    assert.equal(player.playbackState.error, '');
 });
 
 test('cloud can borrow only the current identical encoded file and never retains it after release', async () => {
@@ -272,7 +297,7 @@ test('system media controls follow PCM single-loop wrap, pause, seek zero and re
     navigator.mediaSession = { setActionHandler: (name, callback) => handlers.set(name, callback),
         setPositionState: state => positions.push(state) };
     const { player, queue, audio } = fixture();
-    t.after(() => player.stopAudio('idle'));
+    t.after(() => player.finishQueue());
     player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     queue.playMode = 2;
     player.startAudio(119.5);
@@ -302,7 +327,7 @@ test('system seeks retain custom A/B loop normalization and report its actual re
     navigator.mediaSession = { setActionHandler: (name, callback) => handlers.set(name, callback),
         setPositionState: state => positions.push(state) };
     const { player, loop, audio } = fixture();
-    t.after(() => player.stopAudio('idle'));
+    t.after(() => player.finishQueue());
     player.commitDecodedAudio(player._currentPlayActionToken, audio.decoded);
     loop.loopState = { active: true, start: 10, end: 100 };
     player.startAudio(20);

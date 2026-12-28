@@ -471,7 +471,7 @@ export function createPersistence({
                 contentService.setMainMusicEntityLinks(null);
                 lyricsService.setArtistTag('本地文件');
             }
-            playbackService.setPlaybackStatus('idle');
+            playbackService.queueReady();
             contentService.updateMusicMiniPlayer();
             const needsFile = queueService.playlist.filter(track => track.needsFile).length;
             const needsSelection = queueService.playlist.filter(track => track.needsFile && !track.fileHandle).length;

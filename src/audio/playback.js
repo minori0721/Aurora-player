@@ -1,21 +1,17 @@
 import { checkAudioSize, completeAudioLimit, createMediaTransport, pcmSizeEstimate, readAudioDuration, readPlaybackPreference } from './media.js';
 import { createMediaSession } from './media-session.js';
-import { fmtTime } from '../shared/text.js';
 import { savePreference } from '../storage/preferences.js';
 
 export function createPlayback({
     analysis: analysisService,
-    content: contentService,
-    controls: controlsService,
     debug: debugService,
-    dom: domService,
     download: downloadService,
     loop: loopService,
     lyrics: lyricsService,
     listening,
     prefetch: prefetchService,
     queue: queueService,
-    render: renderService
+    playbackView: view
 } = {}) {
     let _currentPlayActionToken = 0;
 
@@ -98,8 +94,7 @@ export function createPlayback({
     let streamSession = null, onlineResource = null, completePreparation = null, completeActivation = null;
 
     function updateEngineLabel(message = '') {
-        const label = document.getElementById('playback-engine');
-        if (label) label.textContent = message || (streamSession ? '流式播放' : audioBuffer ? '完整播放' : '');
+        view.showEngine(message || (streamSession ? '流式播放' : audioBuffer ? '完整播放' : ''));
     }
 
     function disposeStream() {
@@ -167,6 +162,12 @@ export function createPlayback({
         return work;
     }
 
+    function switchToDecodedAudio() {
+        disposeStream();
+        setDuration(audioBuffer.duration);
+        view.showBuffered(100);
+    }
+
     function activateCompleteAudio(reason = '精确播放', offset = null) {
         if (completeActivation) return completeActivation;
         const token = _currentPlayActionToken;
@@ -174,8 +175,7 @@ export function createPlayback({
             await ensureCompleteAudio(reason);
             assertPlaybackActionCurrent(token);
             const position = offset ?? (streamSession?.media.ended ? 0 : getCurrentTime());
-            disposeStream();
-            playbackState.duration = audioBuffer.duration;
+            switchToDecodedAudio();
             playbackState.pauseTime = Math.min(position, audioBuffer.duration);
             updateEngineLabel();
             if (playbackWantsPlay) startAudio(playbackState.pauseTime);
@@ -193,8 +193,7 @@ export function createPlayback({
         const current = () => streamSession === session && isPlaybackActionCurrent(load.token);
         const syncDuration = () => {
             if (!current() || !media.duration) return;
-            playbackState.duration = media.duration;
-            domService.el.totalTime.textContent = fmtTime(media.duration);
+            setDuration(media.duration);
             mediaSession.sync();
         };
         const waitForNetwork = (error, manual) => {
@@ -249,11 +248,16 @@ export function createPlayback({
                 if (!current() || session.recovering || !playbackWantsPlay) return;
                 setPlaybackStatus(status);
             },
+            paused() {
+                if (!current() || !playbackWantsPlay || session.recovering || session.pendingError
+                    || session.failure || queueService.playlistPendingAdvance) return;
+                requestPlaybackPause();
+            },
             duration: syncDuration,
             progress() {
-                if (current() && playbackState.duration) domService.el.bufferLine.style.setProperty('--buffered', `${Math.min(100, media.bufferedEnd() / playbackState.duration * 100)}%`);
+                if (current() && playbackState.duration) view.showBuffered(Math.min(100, media.bufferedEnd() / playbackState.duration * 100));
             },
-            seek() { if (current()) { playbackState.pauseTime = media.time; mediaSession.sync(); renderService.scheduleRender(true); lyricsService.syncWordLyricPlayback(true); } },
+            seek() { if (current()) { playbackState.pauseTime = media.time; mediaSession.sync(); view.refreshPosition(); lyricsService.syncWordLyricPlayback(true); } },
             suspended: () => !playbackWantsPlay || actx.state !== 'running',
             error: recover,
             ended() {
@@ -286,11 +290,12 @@ export function createPlayback({
         playbackState.pauseTime = time;
         if (!streamSession && playbackState.isPlaying) startAudio(time);
         mediaSession.sync();
-        renderService.scheduleRender(true);
+        view.refreshPosition();
         return time;
     }
 
     function beginPlaybackAction() {
+        debugService.monitor?.mark('切歌');
         previewLoop = null;
         mediaSession.reset();
         releaseOnlineResource();
@@ -306,7 +311,7 @@ export function createPlayback({
         pendingTransportPlay = null;
         queueService.cancelPlaylistAdvance();
         analysisService.cancelPreviewTimer();
-        controlsService.cancelProgressDrag();
+        view.cancelDrag();
         analysisService.cancelLoopAnalysisRun();
         lyricsService.cancelLocalLyricSession();
         downloadService.setCurrentTrack(null);
@@ -390,6 +395,24 @@ export function createPlayback({
         else setPlaybackStatus('paused');
     }
 
+    // Only the current selection can take over the transport. A pause during
+    // metadata loading must survive the handoff to the online loader.
+    function prepareTrackLoad(load) {
+        if (!isPlaybackLoadCurrent(load)) return false;
+        stopAudio(playbackWantsPlay ? 'loading' : 'paused', { preserveLoad: true });
+        return true;
+    }
+
+    function reportPlaybackFailure(token, message) {
+        if (!isPlaybackActionCurrent(token) || playbackState.isPlaying) return;
+        setPlaybackStatus('error', { error: message });
+    }
+
+    function endPageWait() {
+        if (playbackState.status !== 'loading' || activePlaybackLoad || queueService.playlistPendingAdvance) return;
+        stopAudio('paused', { preserveLoad: true });
+    }
+
     function releasePlaybackLoad(load) {
         if (activePlaybackLoad !== load) return;
         activePlaybackLoad = null;
@@ -399,16 +422,21 @@ export function createPlayback({
 
     function requestPlaybackPause() {
         analysisService.cancelPreviewTimer();
-        controlsService.cancelProgressDrag();
+        view.cancelDrag();
         queueService.pausePlaylistAdvance();
-        if (playbackState.isPlaying) playbackState.pauseTime = getCurrentTime();
+        if (playbackState.isPlaying || streamSession) playbackState.pauseTime = getCurrentTime();
         stopAudio('paused', { preserveLoad: true });
+    }
+
+    function canPausePlayback() {
+        return playbackState.isPlaying || playbackWantsPlay
+            && (playbackState.status === 'loading' && !streamSession?.pendingError || !!pendingTransportPlay);
     }
 
     function requestPlaybackPlay() {
         analysisService.cancelPreviewTimer();
-        controlsService.cancelProgressDrag();
-        if (playbackState.isPlaying || (playbackWantsPlay && (activePlaybackLoad || pendingTransportPlay || queueService.playlistPendingAdvance))) {
+        view.cancelDrag();
+        if (canPausePlayback()) {
             return pendingTransportPlay || Promise.resolve(true);
         }
         if (queueService.resumePlaylistAdvance()) {
@@ -428,7 +456,7 @@ export function createPlayback({
             }).finally(() => {
                 if (pendingTransportPlay === request) {
                     pendingTransportPlay = null;
-                    updatePlayIcon();
+                    view.showTransport(canPausePlayback());
                 }
             });
             pendingTransportPlay = request;
@@ -449,7 +477,7 @@ export function createPlayback({
             && queue === queueService.playlist && track === queueService.playlist[queueService.curIdx] && isPlaybackActionCurrent(token)
             && (!!load || buffer === audioBuffer);
         const unlockPromise = unlockAudioContext('play-button');
-        if (load) setPlaybackStatus('loading');
+        if (load || streamSession?.recovering) setPlaybackStatus('loading');
         const request = unlockPromise.then(unlocked => {
             if (!guard()) return false;
             if (!unlocked) {
@@ -457,6 +485,8 @@ export function createPlayback({
                 setPlaybackStatus('error', { error: '浏览器阻止了音频播放' });
                 return false;
             }
+            // An in-flight fallback owns the next start. Never replay its failed element.
+            if (streamSession?.recovering) return true;
             if (isPlaybackLoadCurrent(load)) load.resume?.();
             else if (streamSession?.failure || streamSession?.pendingError) {
                 const session = streamSession;
@@ -467,18 +497,17 @@ export function createPlayback({
             if (pendingTransportPlay === request) {
                 pendingTransportPlay = null;
                 if (isPlaybackLoadCurrent(load)) load.resume?.();
-                else if (guard() && !streamSession?.failure && (audioBuffer || streamSession) && !playbackState.isPlaying) startAudio(playbackState.pauseTime);
-                updatePlayIcon();
+                else if (guard() && !streamSession?.recovering && !streamSession?.failure && (audioBuffer || streamSession) && !playbackState.isPlaying) startAudio(playbackState.pauseTime);
+                view.showTransport(canPausePlayback());
             }
         });
         pendingTransportPlay = request;
-        updatePlayIcon();
+        view.showTransport(canPausePlayback());
         return request;
     }
 
     function togglePlayback() {
-        if (playbackState.isPlaying || playbackWantsPlay && (activePlaybackLoad || pendingTransportPlay
-            || queueService.playlistPendingAdvance || streamSession?.waitingForLoop)) {
+        if (canPausePlayback()) {
             requestPlaybackPause();
         } else return requestPlaybackPlay();
     }
@@ -544,11 +573,11 @@ export function createPlayback({
             });
             return true;
         }
-        if (streamSession) disposeStream();
         if (!audioBuffer || !Number.isFinite(audioBuffer.duration) || audioBuffer.duration <= 0) {
             setPlaybackStatus('error', { error: '没有可播放的音频数据' });
             return false;
         }
+        if (streamSession) switchToDecodedAudio();
         playbackWantsPlay = true;
         transportVersion++;
         pendingTransportPlay = null;
@@ -570,10 +599,10 @@ export function createPlayback({
             sourceNode.loop = true;
             sourceNode.loopStart = isCustomLooping ? customLoop.start : 0;
             sourceNode.loopEnd = isCustomLooping ? customLoop.end : audioBuffer.duration;
-            if (!previewLoop) document.getElementById('loop-status').style.display = isCustomLooping ? 'inline' : 'none';
+            if (!previewLoop) view.showLoop(isCustomLooping);
         } else {
             sourceNode.loop = false;
-            document.getElementById('loop-status').style.display = 'none';
+            view.showLoop(false);
         }
         sourceNode.start(0, startOffset);
         const startedSource = sourceNode;
@@ -656,17 +685,6 @@ export function createPlayback({
 
     function loopStateRequiresPcm() { return !!previewLoop || queueService.playMode === 2 || loopService.loopState.active; }
 
-    function updatePlayIcon() {
-        const canPause = playbackState.isPlaying || playbackWantsPlay
-            && (playbackState.status === 'loading' && !streamSession?.pendingError || !!pendingTransportPlay);
-        // Material Icons play/pause paths, adapted SVG wrappers; Apache-2.0, see THIRD_PARTY_NOTICES.txt.
-        domService.el.playBtn.innerHTML = canPause ? '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-        domService.el.playBtn.setAttribute('aria-label', canPause ? '暂停' : '播放');
-        domService.el.playBtn.title = domService.el.playBtn.getAttribute('aria-label');
-        domService.el.playBtn.disabled = false;
-        contentService.updateMusicMiniPlayer();
-    }
-
     function setPlaybackStatus(status, options = {}) {
         if (!PLAYBACK_STATUSES.has(status)) throw new TypeError(`Invalid playback status: ${String(status)}`);
         const nextStatus = status;
@@ -674,23 +692,21 @@ export function createPlayback({
         playbackState.isPlaying = nextStatus === 'playing';
         listening?.sync(_currentPlayActionToken, playbackState.isPlaying && !options.preview);
         playbackState.error = nextStatus === 'error' ? String(options.error || '') : '';
-        domService.el.coverWrap.classList.toggle('playing', nextStatus === 'playing');
-        domService.el.loadTip.style.display = nextStatus === 'loading' ? 'block' : 'none';
-        document.querySelector('.main-container')?.setAttribute('aria-busy', nextStatus === 'loading' ? 'true' : 'false');
         mediaSession.sync();
         prefetchService.syncBackgroundPrefetch();
-        updatePlayIcon();
-        renderService.scheduleRender(true);
-        lyricsService.syncWordLyricPlayback();
-        controlsService.syncToolbarVisibility();
+        view.showStatus(nextStatus, canPausePlayback());
         return nextStatus;
+    }
+
+    function setDuration(duration) {
+        playbackState.duration = duration;
+        view.showDuration(duration);
     }
 
     function commitDecodedAudio(token, buffer) {
         assertPlaybackActionCurrent(token);
         audioBuffer = buffer;
-        playbackState.duration = buffer.duration;
-        domService.el.totalTime.textContent = fmtTime(buffer.duration);
+        setDuration(buffer.duration);
     }
 
     function resetPlaybackTimeline() {
@@ -698,10 +714,7 @@ export function createPlayback({
         playbackState.startTime = 0;
         playbackState.pauseTime = 0;
         playbackState.duration = 0;
-        renderService.showCurrentTime(0);
-        domService.el.totalTime.textContent = '00:00';
-        renderService.setPlaybackProgress(0);
-        domService.el.bufferLine.style.setProperty('--buffered', '0%');
+        view.resetTimeline();
         mediaSession.sync();
         updateEngineLabel();
     }
@@ -712,8 +725,8 @@ export function createPlayback({
         seekTo: seekAudio,
         play: requestPlaybackPlay,
         pause: requestPlaybackPause,
-        previous: () => document.getElementById('prev-btn')?.click(),
-        next: () => document.getElementById('next-btn')?.click()
+        previous: view.previous,
+        next: view.next
     });
 
     let initialized = false;
@@ -792,31 +805,34 @@ export function createPlayback({
         togglePlayback,
         getActiveCustomLoop,
         startAudio,
-        stopAudio,
+        stopAudio() { stopAudio(); },
+        prepareTrackLoad,
+        reportPlaybackFailure,
+        waitForNextPage() { if (queueService.playlistPendingAdvance) stopAudio('loading'); },
+        endPageWait,
+        finishQueue() { stopAudio('idle'); },
+        queueReady() {
+            if (!playbackState.isPlaying && !activePlaybackLoad) setPlaybackStatus('idle');
+        },
         getCurrentTime,
         startLoopPreview,
         cancelLoopPreview,
-        setPlaybackStatus,
         resetPlaybackTimeline,
         initialize() {
             if (initialized) return;
             initialized = true;
             mediaSession.initialize();
-            const modeSelect = document.getElementById('playback-mode');
-            if (modeSelect) {
-                modeSelect.value = playbackPreference;
-                modeSelect.addEventListener('change', () => {
-                    playbackPreference = modeSelect.value === 'stream' ? 'stream' : 'complete';
-                    savePreference('aurora_playback_mode', playbackPreference);
-                    prefetchService.syncBackgroundPrefetch();
-                    debugService.log(`后续在线播放: ${playbackPreference === 'stream' ? '流式优先' : '完整加载'}`);
-                });
-            }
+            view.bindMode(playbackPreference, mode => {
+                playbackPreference = mode === 'stream' ? 'stream' : 'complete';
+                savePreference('aurora_playback_mode', playbackPreference);
+                prefetchService.syncBackgroundPrefetch();
+                debugService.log(`后续在线播放: ${playbackPreference === 'stream' ? '流式优先' : '完整加载'}`);
+            });
             actx.addEventListener?.('statechange', () => {
                 mediaSession.sync();
                 prefetchService.syncBackgroundPrefetch();
                 lyricsService.syncWordLyricPlayback();
-                renderService.scheduleRender(true);
+                view.refreshPosition();
             });
             gainNode.connect(analyser);
 

@@ -29,7 +29,7 @@ export function createLocalPlayback({
         const loopEditVersion = loopService.getLoopEditVersion(track);
         let failed = false;
         const isCurrent = () => !failed && queueRef === queueService.playlist && playbackService.isPlaybackActionCurrent(myPlayToken, track);
-        playbackService.stopAudio('loading');
+        if (!playbackService.prepareTrackLoad(load)) return;
         analysisService.resetLoopAnalysisWorkerAudio();
         playbackService.resetPlaybackTimeline();
         loopService.resetLoopUI();
@@ -76,7 +76,7 @@ export function createLocalPlayback({
             const message = track.fileHandle
                 ? `本地文件需要授权，请点击播放并允许访问：${label}`
                 : `本地文件未恢复，请重新导入：${label}`;
-            playbackService.setPlaybackStatus('error', { error: message });
+            playbackService.reportPlaybackFailure(myPlayToken, message);
             lyricsService.showLyricStatus(message);
             importsService.showImportSummary(message, true);
             playbackService.releasePlaybackLoad(load);
@@ -86,7 +86,7 @@ export function createLocalPlayback({
         if (!isCurrent()) return;
         if (!unlocked && playbackService.playbackWantsPlay && playbackService.transportVersion === unlockVersion) {
             coversService.setMainCover();
-            playbackService.setPlaybackStatus('error', { error: '浏览器阻止了音频播放' });
+            playbackService.reportPlaybackFailure(myPlayToken, '浏览器阻止了音频播放');
             playbackService.releasePlaybackLoad(load);
             return;
         }
@@ -167,7 +167,7 @@ export function createLocalPlayback({
             domService.el.bufferLine.style.setProperty('--buffered', '0%');
             domService.el.artist.textContent = '无法播放';
             lyricsService.showLyricStatus(e?.message || String(e));
-            playbackService.setPlaybackStatus('error', { error: e?.message || String(e) });
+            playbackService.reportPlaybackFailure(myPlayToken, e?.message || String(e));
             debugService.log("本地播放失败：" + e, 'error');
             if (e.code !== 'AUDIO_BUDGET') alert("播放失败，请查看日志面板");
         } finally {

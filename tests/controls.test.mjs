@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createControls } from '../src/ui/controls.js';
 import { createDom } from '../src/ui/elements.js';
 import { createPlayback } from '../src/audio/playback.js';
+import { createPlaybackView } from '../src/ui/playback-view.js';
 import { createHost, FakeElement, FakeAudioContext, withBaseQueue } from './helpers/host.mjs';
 
 const html = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
@@ -37,10 +38,9 @@ function fixture(t, { playing = true, duration = 100 } = {}) {
     const queue = { playlist: [{}], curIdx: 0 };
     const playback = {
         playbackState: state, playbackWantsPlay: playing, _currentPlayActionToken: 1, hasAudio: true,
-        stopAudio(status) { calls.push(['stop', status]); state.isPlaying = false; },
+        stopAudio() { calls.push(['stop', 'paused']); state.isPlaying = false; },
         seekAudio(time) { calls.push(['seek', time]); state.pauseTime = time; },
         startAudio(time) { calls.push(['start', time]); state.pauseTime = time; state.isPlaying = true; },
-        setPlaybackStatus(status) { calls.push(['status', status]); state.isPlaying = status === 'playing'; },
         getCurrentTime: () => state.pauseTime,
         gainNode: { gain: { value: 1 } }
     };
@@ -235,7 +235,7 @@ for (const playing of [false, true]) for (const finish of ['pointerup', 'pointer
         assert.equal(f.state.pauseTime, 75);
         assert.equal(f.state.isPlaying, playing);
         assert.deepEqual(f.calls, [...(playing ? [['stop', 'paused']] : []), ['seek', 75],
-            playing ? ['start', 75] : ['status', 'paused']]);
+            ...(playing ? [['start', 75]] : [])]);
         f.pointer('pointerup', 300);
         assert.equal(f.calls.filter(call => call[0] === 'seek').length, 1);
     });
@@ -243,12 +243,13 @@ for (const playing of [false, true]) for (const finish of ['pointerup', 'pointer
 
 test('keyboard seek creates one PCM source while playing and none while paused', t => {
     const f = fixture(t);
-    const player = createPlayback({
+    const services = {
         prefetch: { syncBackgroundPrefetch() {} },
         dom: f.dom, queue: withBaseQueue(f.queue), loop: { loopState: { active: false } },
         analysis: { cancelPreviewTimer() {} }, controls: f.controls, lyrics: { syncWordLyricPlayback() {} },
         content: { updateMusicMiniPlayer() {} }, onlinePlaylist: {}, render: { scheduleRender() {} }
-    });
+    };
+    const player = createPlayback({ ...services, playbackView: createPlaybackView(services) });
     player.initialize();
     Object.defineProperties(f.playback, Object.getOwnPropertyDescriptors(player));
     const audio = FakeAudioContext.instances.at(-1);

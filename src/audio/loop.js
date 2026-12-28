@@ -235,7 +235,7 @@ export function createLoop({
 
     function updateLoopMarkers() {
         if(!loopState.active) { domService.el.markerA.style.display='none'; domService.el.markerB.style.display='none'; document.getElementById('loop-status').style.display='none'; return; }
-        const d = playbackService.playbackState.duration || 1;
+        const d = playbackService.audioBuffer?.duration || playbackService.playbackState.duration || 1;
         domService.el.markerA.style.left = (loopState.start/d)*100+'%'; domService.el.markerB.style.left = (loopState.end/d)*100+'%';
         domService.el.markerA.style.display='block'; domService.el.markerB.style.display='block'; document.getElementById('loop-status').style.display='inline';
     }

@@ -98,7 +98,7 @@ export function createQueue({
 
     function handleNext(e) {
         if (playlist.length === 0) {
-            playbackService.setPlaybackStatus('idle');
+            playbackService.queueReady();
             return;
         }
 
@@ -116,7 +116,7 @@ export function createQueue({
         const data = onlinePlaylistService.currentPlaylistData;
         if (needsNextPage(data)) {
             advance = { data, track: plan.current, paused: false };
-            playbackService.stopAudio('loading');
+            playbackService.waitForNextPage();
             importsService.showImportSummary('正在等待歌单继续加载下一首…', false);
             debugService.log('已播放到当前加载末尾，正在等待下一批歌曲', 'success');
             return;
@@ -127,7 +127,7 @@ export function createQueue({
                 return;
         }
         const nextIdx = plan.nextIndex(playMode);
-        if (nextIdx === null) { playbackService.stopAudio('idle'); return; }
+        if (nextIdx === null) { playbackService.finishQueue(); return; }
 
         prefetchService.keepOnlyNextTarget(nextIdx);
         playTrackFromPlaylist(nextIdx);
@@ -180,13 +180,12 @@ export function createQueue({
             return;
         }
         if (data.loading) {
-            playbackService.setPlaybackStatus('loading');
             importsService.showImportSummary('正在等待歌单继续加载下一首…', false);
             return;
         }
         advance = null;
         if (data.cancelled || data.tracksLoadIncomplete) {
-            playbackService.setPlaybackStatus('paused');
+            playbackService.endPageWait();
             importsService.showImportSummary(`歌单加载已结束，当前没有可播放的下一首（已加载 ${data.loadedCount}/${data.totalCount} 首）`, false);
             debugService.log('剩余歌曲均不可用，已停止自动切歌', 'warn');
             return;
@@ -227,7 +226,7 @@ export function createQueue({
         if (track.netease) {
             const load = playbackService.getPlaybackLoad(selectionToken, track);
             const unlockVersion = playbackService.transportVersion;
-            playbackService.stopAudio('loading');
+            if (!playbackService.prepareTrackLoad(load)) return;
             playbackService.resetPlaybackTimeline();
             prefetchService.prefetchUpcomingNeteaseDetails();
             try {
@@ -235,7 +234,7 @@ export function createQueue({
                 if (!playbackService.isPlaybackActionCurrent(selectionToken, track)) return;
                 if (!unlocked && playbackService.playbackWantsPlay && playbackService.transportVersion === unlockVersion) {
                     if (!coverKnown) coversService.setMainCover();
-                    playbackService.setPlaybackStatus('error', { error: '浏览器阻止了音频播放' });
+                    playbackService.reportPlaybackFailure(selectionToken, '浏览器阻止了音频播放');
                     return;
                 }
                 if (!track.songData) {
@@ -257,7 +256,7 @@ export function createQueue({
                 if (!playbackService.isPlaybackActionCurrent(selectionToken, track)) return;
                 if (e?.name === 'AbortError') return;
                 if (!coverKnown) coversService.setMainCover();
-                playbackService.setPlaybackStatus('error', { error: e?.message || String(e) });
+                playbackService.reportPlaybackFailure(selectionToken, e?.message || String(e));
                 debugService.log('播放失败：' + e.message, 'error');
             } finally {
                 playbackService.releasePlaybackLoad(load);
@@ -307,7 +306,7 @@ export function createQueue({
                 if (version !== modeChangeVersion || !playbackService.isPlaybackActionCurrent(token)) return;
                 playMode = previousMode;
                 updatePlayModeUI();
-                if (!playbackService.playbackState.isPlaying) playbackService.setPlaybackStatus('error', { error: error.message });
+                playbackService.reportPlaybackFailure(token, error.message);
                 debugService.log(`无法启用无缝循环: ${error.message}`, 'error');
             }
         }

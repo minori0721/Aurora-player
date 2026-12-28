@@ -52,9 +52,7 @@ export function createControls({
         if (!snapshot || snapshot.token !== playbackService._currentPlayActionToken
             || snapshot.track !== queueService.playlist[queueService.curIdx]) return;
         playbackService.seekAudio(snapshot.time);
-        if(wasPlayingBeforeDrag) {
-            playbackService.startAudio(snapshot.time);
-        } else playbackService.setPlaybackStatus('paused');
+        if (wasPlayingBeforeDrag) playbackService.startAudio(snapshot.time);
     }
 
     function showKeyboardVolume() {
@@ -81,6 +79,7 @@ export function createControls({
             createEffectsMenu({ select: domService.el.effectSel }).initialize();
             const toolbar = document.querySelector('.top-bar');
             if (toolbar) toolbarVisibility = createToolbarVisibility({ toolbar,
+                onHide: () => debugService.monitor?.mark('工具栏退场'),
                 readStatus: () => playbackService.playbackState.status,
                 isBlocked: () => isDraggingProgress || !!document.querySelector('.panel-float.show, .playlist-sidebar.show, .advanced-menu.show, .netease-panel.show, .download-modal.show, dialog[open], .effect-select-menu[open]')
                     || document.getElementById('debug-console')?.style.display === 'block'
@@ -111,7 +110,7 @@ export function createControls({
                 wasPlayingBeforeDrag = playbackService.playbackState.isPlaying || playbackService.playbackWantsPlay;
                 progressDragSnapshot = { token: playbackService._currentPlayActionToken, buffer: playbackService.audioBuffer, track: queueService.playlist[queueService.curIdx] };
                 try { domService.el.progBg.setPointerCapture(e.pointerId); } catch (_) {}
-                if(wasPlayingBeforeDrag) playbackService.stopAudio('paused');
+                if(wasPlayingBeforeDrag) playbackService.stopAudio();
                 progressDragSnapshot.time = handleProgressSeek(e);
                 e.preventDefault();
             });
@@ -181,11 +180,7 @@ export function createControls({
             });
 
             document.getElementById('toggle-sync').onclick = () => panelsService.toggleFloatingPanel('sync-panel');
-            document.getElementById('toggle-debug').onclick = () => {
-                const dbg = document.getElementById('debug-console');
-                dbg.style.display = (dbg.style.display === 'none' || dbg.style.display === '') ? 'block' : 'none';
-                debugService.scheduleDebugScroll();
-            };
+            document.getElementById('toggle-debug').onclick = debugService.toggle;
 
             for (const input of domService.cloudLyricsSwitches || []) input.addEventListener('change', event => {
                 lyricsService.neteaseSearchEnabled = event.target.checked;
@@ -214,9 +209,7 @@ export function createControls({
                         if (action === 'sync') {
                             panelsService.toggleFloatingPanel('sync-panel');
                         } else if (action === 'debug') {
-                            const dbg = document.getElementById('debug-console');
-                            dbg.style.display = (dbg.style.display === 'none' || dbg.style.display === '') ? 'block' : 'none';
-                            debugService.scheduleDebugScroll();
+                            debugService.toggle();
                         } else if (action === 'analyze') {
                             panelsService.toggleFloatingPanel('analyze-panel');
                         } else if (action === 'loop') {

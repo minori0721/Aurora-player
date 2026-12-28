@@ -8,6 +8,7 @@ import { sampleSpatialCover, sameSpatialCover } from './background-field.js';
 
 export function createRender({
     dom: domService,
+    debug,
     lyrics: lyricsService,
     playback: playbackService,
     prefetch: prefetchService,
@@ -84,13 +85,13 @@ export function createRender({
         canvasNeedsClear = false;
     }
 
-    function nextLyricDelay() {
+    function nextLyricDelay(position) {
         if (!lyricClockAdvancing) return Infinity;
         const next = lyricsService.getNextLyricUpdateTime();
-        return Number.isFinite(next) ? Math.max(0, (next - playbackService.getCurrentTime()) * 1000) : Infinity;
+        return Number.isFinite(next) ? Math.max(0, (next - (position ?? playbackService.getCurrentTime())) * 1000) : Infinity;
     }
 
-    function scheduleRender(force = false) {
+    function scheduleRender(force = false, position) {
         if (force) syncBackground();
         if (document.hidden) return;
         if (force) {
@@ -106,7 +107,7 @@ export function createRender({
         }
         const now = performance.now();
         const delay = playbackService.playbackState.isPlaying
-            ? Math.min(nextLyricDelay(), lastBasicRenderAt + BASIC_RENDER_INTERVAL_MS - now) : Infinity;
+            ? Math.min(nextLyricDelay(position), lastBasicRenderAt + BASIC_RENDER_INTERVAL_MS - now) : Infinity;
         if (delay === Infinity) return;
         if (delay <= 4) {
             renderFrameId = requestAnimationFrame(renderFrame);
@@ -123,19 +124,25 @@ export function createRender({
         window.__auroraPerf.rafCount++;
         const effectActive = visualEffectIsActive();
         if (!effectActive) clearVisualCanvasOnce();
+        // Share a position only within this callback. Seeks, loops and later frames read afresh.
         const clock = playbackService.playbackState.isPlaying ? playbackService.getCurrentTime() : null;
         lyricClockAdvancing = clock !== null && clock !== lastLyricClock;
         lastLyricClock = clock;
         const shouldUpdatePlayback = playbackService.playbackState.isPlaying || lastBasicRenderAt === 0;
         if (shouldUpdatePlayback && (lastBasicRenderAt === 0 || timestamp - lastBasicRenderAt >= BASIC_RENDER_INTERVAL_MS)) {
             lastBasicRenderAt = timestamp;
-            updatePlaybackFrame();
-        } else if (playbackService.playbackState.isPlaying && nextLyricDelay() === 0) {
-            lyricsService.refreshLyricHighlightAndCenter();
+            updatePlaybackFrame(clock ?? playbackService.getCurrentTime());
+        } else if (clock !== null && nextLyricDelay(clock) === 0) {
+            lyricsService.refreshLyricHighlightAndCenter(false, clock);
         }
-        if (effectActive) renderVisuals(timestamp);
+        if (effectActive) {
+            const monitor = debug?.monitor;
+            const now = monitor && performance.now();
+            const drawn = renderVisuals(timestamp);
+            monitor?.frame(now, drawn, visualClock);
+        } else debug?.monitor?.suspend();
         if (!effectActive || domService.el.effectSel.value !== 'snow') lastSnowFrame = null;
-        if (playbackService.playbackState.isPlaying || visualEffectIsActive()) scheduleRender();
+        if (playbackService.playbackState.isPlaying || visualEffectIsActive()) scheduleRender(false, clock);
         else if (effectActive) syncVisualCanvasSize();
     }
 
@@ -148,15 +155,14 @@ export function createRender({
         }
     }
 
-    function updatePlaybackFrame() {
-        const now = playbackService.getCurrentTime();
+    function updatePlaybackFrame(now) {
         showCurrentTime(now);
         if (playbackService.playbackState.duration) {
             setPlaybackProgress(now / playbackService.playbackState.duration);
             prefetchService.onPlaybackProgress(playbackService.playbackState.duration - now);
         }
         // 刷新歌词高亮与居中（会做防抖判断）
-        lyricsService.refreshLyricHighlightAndCenter();
+        lyricsService.refreshLyricHighlightAndCenter(false, now);
     }
 
     function updateTheme(img) {
@@ -264,6 +270,7 @@ export function createRender({
         } else {
             musicVisuals.draw(canvasCtx, w, h, playing, (lastTheme || noCoverTheme).colors, timestamp);
         }
+        return true;
     }
 
     let initialized = false;

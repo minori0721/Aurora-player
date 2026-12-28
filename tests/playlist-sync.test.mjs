@@ -29,7 +29,7 @@ function fixture(ids = [1, 2, 3]) {
         lyrics: { setArtistTag: (...args) => events.push(['artist', ...args]) },
         metadata: { currentAudioQuality: 'MP3 192kbps', updateMediaSession: () => events.push('media') },
         persistence: { schedulePlaylistStateSave: () => events.push('save'), schedulePlaylistTrackSave() {} },
-        playback: { playbackState: { status: 'idle' }, stopAudio: status => events.push(`stop:${status}`), setPlaybackStatus: status => events.push(`status:${status}`) },
+        playback: { playbackState: { status: 'idle' }, finishQueue: () => events.push('stop:idle'), queueReady: () => events.push('status:idle') },
         playlistView: { getVisiblePlaylistIndexes: () => state.visible,
             renderPlaylist: () => events.push('render'), refreshPlaylistItem: index => changes.push(index) },
         prefetch: { cancelNextPreload: () => events.push('cancel-next'), nextPreloadIndex: null,
@@ -632,7 +632,7 @@ test('persistence restores immediately, hands source to background sync, and sav
         content: { setMainMusicEntityLinks() {}, updateMusicMiniPlayer() {} }, covers: { setMainCover() {} },
         dom: { el: { title: new FakeElement(), img: new FakeElement() } }, imports: {},
         lyrics: { setArtistTag() {} }, debug: { log() {} }, playlistView: { renderPlaylist() {} },
-        playback: { setPlaybackStatus: value => { status = value; } },
+        playback: { queueReady: () => { status = 'idle'; } },
         onlinePlaylist: { restoreQueueSource: (value, ref) => { restored = { value, ref, status }; linked = value; },
             getPersistedQueueSource: () => linked }
     });
@@ -664,7 +664,7 @@ test('pending song details survive compact persistence and restoration without b
     const persistence = createPersistence({ queue, cache: { openIdb: async () => { throw new Error('offline'); } },
         content: { setMainMusicEntityLinks() {}, updateMusicMiniPlayer() {} }, covers: { setMainCover() {} },
         dom: { el: { title, img: new FakeElement() } }, imports: {}, lyrics: { setArtistTag() {} }, debug: { log() {} },
-        playlistView: { renderPlaylist() {} }, playback: { setPlaybackStatus() {} },
+        playlistView: { renderPlaylist() {} }, playback: { queueReady() {} },
         onlinePlaylist: { restoreQueueSource() { restored = true; }, getPersistedQueueSource: () => source }
     });
     persistence.initialize(); await settle();
@@ -706,7 +706,7 @@ test('persistence saves and restores manual current and pending independently of
         content: { setMainMusicEntityLinks() {}, updateMusicMiniPlayer() {} }, covers: { setMainCover() {} },
         dom: { el: { title: new FakeElement(), img: new FakeElement() } }, imports: {},
         lyrics: { setArtistTag() {} }, debug: { log() {} }, playlistView: { renderPlaylist() {} },
-        playback: { setPlaybackStatus() {} },
+        playback: { queueReady() {} },
         onlinePlaylist: { restoreQueueSource(value, ref) { linked = value; assert.equal(ref, model.base); }, getPersistedQueueSource: () => linked }
     });
     persistence.initialize(); await settle();

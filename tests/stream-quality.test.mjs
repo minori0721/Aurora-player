@@ -172,13 +172,13 @@ function onlineFixture({ type = 'flac', header = async () => flacHeader(), prelo
         audioBuffer: null, isStreaming: false,
         beginPlaybackAction() { this.currentAbortController?.abort(); return ++token; }, getPlaybackLoad: () => ({}),
         assertPlaybackActionCurrent(value) { if (value !== token) throw Object.assign(new Error('stale'), { stale: true }); },
-        isPlaybackActionCurrent: value => value === token, stopAudio() {}, resetPlaybackTimeline() {},
+        isPlaybackActionCurrent: value => value === token, prepareTrackLoad() { return true; }, resetPlaybackTimeline() {},
         beginLoadRequest() { return this.currentAbortController = new AbortController(); },
         releaseLoadRequest(controller) { if (this.currentAbortController === controller) this.currentAbortController = null; },
         unlockAudioContext: async () => true, setCurrentDownloadTrack() {},
         beginMetadataRequest() { return new AbortController(); }, releaseMetadataRequest() { return true; },
         async prepareStream(load, config) { options = config; this.isStreaming = true; },
-        finishPlaybackLoad() { starts++; }, setPlaybackStatus(status) { if (status === 'error') errors.push(status); }, releasePlaybackLoad() {}
+        finishPlaybackLoad() { starts++; }, reportPlaybackFailure() { errors.push('error'); }, releasePlaybackLoad() {}
     };
     const prefetch = { beginOnlineTrack: () => ({ urlRefreshUsed: false, stallRecoveryUsed: false }),
         takeNeteasePreload: async () => preloaded ? { ab: preloaded, ...resolved, audioUrl: resolved.candidates[0] } : null,

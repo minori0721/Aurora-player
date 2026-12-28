@@ -33,10 +33,10 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
         for (const word of words) word.node.style.backgroundPosition = '';
         line = null; words = []; cache = new WeakMap(); mode = ''; lastAudio = -Infinity;
     }
-    function sync(force = false) {
+    function sync(force = false, lyricTime) {
         if (disposed || !line) return;
         const anchor = environment.performance?.now() ?? doc.timeline?.currentTime;
-        const now = getTime() * 1000;
+        const now = (lyricTime ?? getTime()) * 1000;
         if (!Number.isFinite(now)) return;
         const audible = isPlaying() && isClockRunning();
         const shown = visible && !doc.hidden;
@@ -80,7 +80,7 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
             visible = entry.isIntersecting; sync(true);
         }
     }, { root: viewport }) : null;
-    function activate(next, force = false, advancing = false) {
+    function activate(next, force = false, advancing = false, lyricTime) {
         const fade = advancing && !force && !doc.hidden && !reduced.matches && isPlaying() && isClockRunning();
         if (!fade) clearFades();
         else clearFade(next);
@@ -89,7 +89,7 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
             if (line) observer?.unobserve(line);
             if (fade && words.length && visible) {
                 // Freeze the sung portion while the row's color fades back to the idle color.
-                const previous = line, now = getTime() * 1000;
+                const previous = line, now = (lyricTime ?? getTime()) * 1000;
                 for (const word of words) write(word.node, progressAt(word, now));
                 fading.set(previous, { words, timer: environment.setTimeout(() => clearFade(previous), 340) });
             } else {
@@ -111,7 +111,7 @@ export function createWordLyricMotion(viewport, { getTime, isPlaying, isClockRun
             }
             force = true;
         }
-        sync(force);
+        sync(force, lyricTime);
     }
     const onVisibility = () => { clearFades(); sync(true); };
     doc.addEventListener('visibilitychange', onVisibility);

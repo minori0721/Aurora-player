@@ -6,10 +6,10 @@ const divisor = (period, limit) => Math.ceil(1000 / (period * limit * 1.03));
 // mistaken for a slower display, nor should a monitor change lock in a cap.
 export function createVisualClock() {
     const intervals = new Float32Array(60);
-    let last, drawn, count, stride, pressure, stable, slow, period, nextSample;
+    let last, drawn, count, stride, pressure, stable, slow, period, nextSample, measuredPeriod;
 
     function reset() {
-        last = drawn = period = null;
+        last = drawn = period = measuredPeriod = null;
         count = pressure = stable = slow = nextSample = 0;
         stride = 1;
     }
@@ -18,7 +18,7 @@ export function createVisualClock() {
     function measure(limit) {
         intervals.sort();
         // Use the fast quintile to estimate the native interval even with missed frames.
-        period = intervals[12];
+        measuredPeriod = period = intervals[12];
         const minimum = divisor(period, limit);
         const maximum = Math.max(minimum, Math.ceil(SAMPLE_INTERVAL / (period * 1.03)));
         // At least ten late frames in two successive windows; recover after
@@ -67,5 +67,8 @@ export function createVisualClock() {
         return true;
     }
 
-    return { reset, shouldDraw, shouldSample };
+    return { reset, shouldDraw, shouldSample,
+        get period() { return measuredPeriod; },
+        get throttled() { return pressure > 0; }
+    };
 }

@@ -41,7 +41,7 @@ export function createLyrics({
     let wordMotion = null;
     let lyricUpdateFailed = false;
     const sync = createLyricSync(playbackService, syncSource, () => refreshLyricHighlightAndCenter(true), cacheService);
-    const lyricTime = () => playbackService.getCurrentTime() - sync.offset;
+    const lyricTime = (position = playbackService.getCurrentTime()) => position - sync.offset;
     const audioTime = time => Math.max(0, time + sync.offset);
     let recording, recordingSource;
 
@@ -621,9 +621,9 @@ export function createLyrics({
         return next - LYRIC_SCROLL_LEAD_MS / 1000;
     }
 
-    function refreshLyricHighlightAndCenter(force = false) {
+    function refreshLyricHighlightAndCenter(force = false, position) {
         if (lyricUpdateFailed) return;
-        try { updateLyricHighlightAndCenter(force); }
+        try { updateLyricHighlightAndCenter(force, position); }
         catch (error) {
             lyricUpdateFailed = true;
             wordMotion?.reset();
@@ -631,11 +631,11 @@ export function createLyrics({
         }
     }
 
-    function updateLyricHighlightAndCenter(force) {
+    function updateLyricHighlightAndCenter(force, position) {
         lyricViewport?.syncPlayback();
         if(!isSyncedLyrics || !lyrics || !lyrics.length) return;
-        if (sync.checkGap()) force = true;
-        const now = lyricTime();
+        if (sync.checkGap(position)) force = true;
+        const now = lyricTime(position);
         const continuous = !force && now >= lyricCursorTime && now - lyricCursorTime <= .25;
         if (force || !playbackService.playbackState?.isPlaying) scrollAheadIndex = -1;
         const previous = activeLyricIndex;
@@ -651,8 +651,9 @@ export function createLyrics({
         }
 
         // 避免每帧重复读取 DOM 宽高属性和清空类名（导致 Layout Thrashing/重排风暴）
-        if (!force && _lastActiveLyric === activeLine) { wordMotion?.sync(); return; }
+        if (!force && _lastActiveLyric === activeLine) { wordMotion?.sync(false, now); return; }
 
+        if (_lastActiveLyric && _lastActiveLyric !== activeLine) debugService.monitor?.mark('换句');
         if (_lastActiveLyric) {
             _lastActiveLyric.classList.remove('active');
             _lastActiveLyric.removeAttribute('aria-current');
@@ -663,7 +664,7 @@ export function createLyrics({
         activeLine.setAttribute('aria-current', 'true');
         _lastActiveLyric = activeLine;
 
-        wordMotion?.activate(activeLine, force, continuous && idx === previous + 1);
+        wordMotion?.activate(activeLine, force, continuous && idx === previous + 1, now);
         lyricViewport?.setActive(idx, force);
     }
 

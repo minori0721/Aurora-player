@@ -171,9 +171,9 @@ function queueFixture(t) {
     const played = [], stopped = [], feedbackClears = [], modeButton = new FakeElement();
     const playback = { playbackWantsPlay: true, transportVersion: 0, playbackState: { status: 'playing', isPlaying: true },
         beginPlaybackAction: () => ++token, getPlaybackLoad: () => ({}), releasePlaybackLoad() {},
-        stopAudio: value => stopped.push(value), resetPlaybackTimeline() {}, unlockAudioContext: async () => true,
+        prepareTrackLoad: () => stopped.push('loading'), finishQueue: () => stopped.push('idle'), resetPlaybackTimeline() {}, unlockAudioContext: async () => true,
         isPlaybackActionCurrent: (value, item) => value === token && (!item || queue.playlist[queue.curIdx] === item),
-        setPlaybackStatus: value => { playback.playbackState.status = value; }, getActiveCustomLoop: () => null, getCurrentTime: () => 0,
+        waitForNextPage() { this.playbackState.status = 'loading'; }, endPageWait() { this.playbackState.status = 'paused'; }, getActiveCustomLoop: () => null, getCurrentTime: () => 0,
         startAudio: () => played.push('replay') };
     const onlinePlaylist = { resolveSyncedSelection: index => index, finishSyncedEmptyQueue: () => false };
     const prefetch = { hasLockedNextPreloadTarget: () => false, keepOnlyNextTarget() {}, resetPrefetchAttempt() {},

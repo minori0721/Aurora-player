@@ -38,6 +38,17 @@ function fixture(t) {
         advance(ms) { clock.wall += ms; if (clock.playing && clock.running) clock.audio += ms; } };
 }
 
+test('one lyric snapshot drives both rows at a boundary without leaking into later seeks', t => {
+    const f = fixture(t), first = f.row(), next = f.row(1.5);
+    f.motion.activate(first);
+    f.clock.audio = 1900;
+    f.motion.activate(next, false, true, 1.75);
+    assert.equal(first.children[1].style.backgroundPosition, '50.000% 0px');
+    assert.equal(next.children[0].style.backgroundPosition, '50.000% 0px');
+    f.motion.sync(true);
+    assert.equal(next.children[0].style.backgroundPosition, '20.000% 0px');
+});
+
 test('fade keeps the actual sung portion, then clears it without touching the new row', t => {
     const f = fixture(t), first = f.row(), next = f.row(1.75);
     f.motion.activate(first);

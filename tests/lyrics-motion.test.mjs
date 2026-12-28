@@ -32,6 +32,12 @@ test('timed lyric transforms share the reflow curve and use stroke-free emphasis
     assert.match(subtitle, /font-weight:\s*500/);
 });
 
+test('opacity hints only cover the active timed line and its preceding sibling', () => {
+    const css = fs.readFileSync(new URL('../src/styles/base.css', import.meta.url), 'utf8');
+    assert.match(css, /\.lyric-line\[data-lyric-time\]\.active,\s*\.lyric-line\[data-lyric-time\]:has\(\+ \.lyric-line\.active\)\s*\{\s*will-change:\s*opacity;/);
+    assert.doesNotMatch(css, /\.lyric-visual[^{]*\{[^}]*will-change:[^;]*transform/);
+});
+
 test('subtitle gap stays within 0.02px throughout zoom without animating layout properties', () => {
     const css = fs.readFileSync(new URL('../src/styles/base.css', import.meta.url), 'utf8');
     const scale = Number(css.match(/font-size: calc\(1\.1rem \* 1\.16\); transform: scale\(([\d.]+)\)/)[1]);

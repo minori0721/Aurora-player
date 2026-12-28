@@ -198,11 +198,10 @@ test('metadata load cancellation leaves the queue paused and cannot launch onlin
         playbackState: { status: 'idle' }, playbackWantsPlay: true, transportVersion: 0,
         beginPlaybackAction() { this.currentAbortController?.abort(); return ++token; },
         getPlaybackLoad: () => ({}), isPlaybackActionCurrent: candidate => candidate === token,
-        stopAudio(status) { this.playbackState.status = status; }, resetPlaybackTimeline() {},
+        prepareTrackLoad() { this.playbackState.status = 'loading'; return true; }, resetPlaybackTimeline() {},
         beginLoadRequest() { return this.currentAbortController = new AbortController(); },
         releaseLoadRequest(controller) { if (this.currentAbortController === controller) this.currentAbortController = null; },
         unlockAudioContext: async () => true, releasePlaybackLoad() {},
-        setPlaybackStatus(status) { this.playbackState.status = status; }
     };
     const transfer = createTransfer();
     const queue = createQueue({ playback, prefetch: { prefetchUpcomingNeteaseDetails() {}, retargetNextPreload() {} },
@@ -219,7 +218,7 @@ test('metadata load cancellation leaves the queue paused and cannot launch onlin
     await settle();
     assert.ok(playback.currentAbortController);
     playback.currentAbortController.abort();
-    playback.setPlaybackStatus('paused');
+    playback.playbackState.status = 'paused';
     await pending;
     response.resolve(song(1)); await settle();
     assert.equal(played, 0);
@@ -233,7 +232,7 @@ test('playing a restored placeholder fetches details and updates its row before 
     const playback = { playbackState: { status: 'idle' }, playbackWantsPlay: true, transportVersion: 0,
         beginPlaybackAction: () => ++token, getPlaybackLoad: () => ({}), releasePlaybackLoad() {},
         isPlaybackActionCurrent: (candidate, track) => candidate === token && queue.playlist[queue.curIdx] === track,
-        stopAudio(status) { this.playbackState.status = status; }, resetPlaybackTimeline() {},
+        prepareTrackLoad() { this.playbackState.status = 'loading'; return true; }, resetPlaybackTimeline() {},
         beginLoadRequest() { return this.currentAbortController = new AbortController(); },
         releaseLoadRequest(controller) { if (this.currentAbortController === controller) this.currentAbortController = null; }, unlockAudioContext: async () => true };
     const content = { clearMusicQueueFeedback() {}, updateMusicMiniPlayer() {} };
