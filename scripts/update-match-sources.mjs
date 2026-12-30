@@ -6,7 +6,7 @@ import { checkMatchSources, directoryStatus, directorySummary } from './check-ma
 import { DEFAULT_CONFIG } from './config.mjs';
 import { MATCH_SOURCE_ORDERS, MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
 import { parseFlacStreamInfoFromBuffer } from '../src/audio/quality.js';
-import { findSampleFrame, readMp3StreamInfo } from '../src/audio/mp3.js';
+import { findSampleFrame, parseMp3StreamInfo, readMp3StreamInfo } from '../src/audio/mp3.js';
 
 export const SOURCE_SAMPLES = [
     { id: 31967343, name: '恋は渾沌の隷也' },
@@ -121,7 +121,8 @@ async function audioHeader(fetchImpl, raw, start, onSize, origin) {
             throw fail('AUDIO_CORS');
         }
         const exposed = response.headers.get('access-control-expose-headers') || '';
-        onSize(Number(range[3]), exposed.split(',').some(h => ['*', 'content-range'].includes(h.trim().toLowerCase())));
+        onSize(Number(range[3]), exposed.split(',').some(h => ['*', 'content-range'].includes(h.trim().toLowerCase())),
+            Number(range[2]) === start + 4095);
         return (await limitedBody(response, 4096)).buffer;
     }
 }
@@ -134,10 +135,11 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
         if (json.code === 429) throw fail('API_RATE_LIMITED');
         if (json.code !== 200 || typeof json.data !== 'string' || !json.data) throw fail(matchReasons.get(json.reason) || 'NO_LINK');
         if (/\/(?:jd-)?musicrep-ts\//i.test(json.data)) throw fail('TRIAL_LINK');
-        let size = 0, visible = true;
-        const read = start => audioHeader(fetchImpl, json.data, start, (value, exposed) => {
+        let size = 0, visible = true, exact = true;
+        const read = start => audioHeader(fetchImpl, json.data, start, (value, exposed, fullRange) => {
             size = value;
             visible &&= exposed;
+            exact &&= fullRange;
         }, origin);
         const header = await read(0);
         const flac = parseFlacStreamInfoFromBuffer(header);
@@ -146,13 +148,30 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
             duration = flac.duration || 0;
             Object.assign(result, { format: 'flac', sampleRate: flac.sampleRate, bits: flac.bitsPerSample });
         } else {
-            const mp3 = await readMp3StreamInfo(read, { header, totalBytes: size });
+            // Retain the last header already fetched, including an optional jump over ID3.
+            let frames = header, base = 0;
+            const initialSize = size;
+            const mp3 = await readMp3StreamInfo(async start => {
+                base = start;
+                frames = await read(start);
+                return frames;
+            }, { header, totalBytes: size });
             if (!mp3) throw fail('UNRECOGNIZED_AUDIO');
             duration = mp3.bitrateKbps ? size * 8 / mp3.bitrateKbps / 1000 : 0;
             Object.assign(result, { format: 'mp3', sampleRate: mp3.sampleRate, bitrateKbps: mp3.bitrateKbps, mode: mp3.mode });
+            if (mp3.mode === 'CBR') {
+                const timing = {};
+                parseMp3StreamInfo(frames, timing);
+                result.timingOk = timing.shift > 0 && initialSize === size && Number.isSafeInteger(size)
+                    && header.byteLength === 4096 && frames.byteLength === 4096 && exact;
+                if (result.timingOk) {
+                    result.frameSeconds = mp3.duration;
+                    result.payloadSeconds = (size - base - timing.offset) / (mp3.bitrateKbps * 125);
+                }
+            }
         }
         result.size = size;
-        result.durationSeconds = Math.round(duration * 100) / 100;
+        result.durationSeconds = flac ? duration : Math.round(duration * 100) / 100;
         if (!duration || Math.abs(duration - sample.durationMs / 1000) > Math.max(3, sample.durationMs / 1000 * 0.03)) {
             throw fail('DURATION_MISMATCH');
         }
@@ -167,6 +186,7 @@ export async function probeSource({ source, sample, apiBase, fetchImpl = fetch, 
                     const bytes = await read(at);
                     result.rangeOk = visible && size === result.size && bytes.byteLength === 4096
                         && findSampleFrame(bytes, result) >= 0;
+                    if (!exact) result.timingOk = false;
                 } catch (error) { result.rangeError = errorCode(error); }
                 result.rangeMs = Math.round(performance.now() - checkStart);
             }
@@ -184,7 +204,7 @@ export const canSample = row => row.ok && row.format === 'mp3' && row.mode === '
     && row.rangeOk === true && row.bitrateKbps > 0 && row.bitrateKbps <= 320;
 
 export function formatSampleMetrics(metrics) {
-    const lines = ['', '| 来源 | MP3 kbps / 模式、FLAC Hz / bit | 可取样 / 检测 | 成功探测 P95 (ms) | 分段 P95 (ms) |',
+    const lines = ['', '| 来源 | MP3 kbps / 模式、FLAC Hz / bit | 格式及分段通过 / 检测 | 成功探测 P95 (ms) | 分段 P95 (ms) |',
         '| --- | --- | ---: | ---: | ---: |'];
     for (const item of metrics) {
         const formats = Object.entries(item.formats).map(([name, n]) => name + ' × ' + n).join('，');

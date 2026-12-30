@@ -4,7 +4,7 @@ import { directoryStatus, directorySummary } from './check-match-sources.mjs';
 const labels = { balanced: '普通', lossless: '无损', hires: 'Hi-Res', alignment: '歌词取样' };
 const percent = rate => `${(rate * 100).toFixed(1)}%`;
 const orderText = (profile, order) => profile === 'alignment'
-    ? order.filter(Boolean).join(' → ') || '随播分析'
+    ? order[0] ? '首选 ' + order[0] + '；冲突替代 ' + (order[1] || '无') : '随播分析'
     : order.map(name => name || 'auto').join(' → ');
 const localTime = iso => new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(11, 19);
 
@@ -22,6 +22,9 @@ function changes({ currentOrders, orders, status }) {
         if (order[0] !== previous[0]) {
             const fallback = profile === 'alignment' ? '随播分析' : 'auto';
             summary.push(`${labels[profile]}首选 ${previous[0] || fallback} → ${order[0] || fallback}`);
+        }
+        if (profile === 'alignment' && order[1] !== previous[1] && (order[1] || previous[1])) {
+            summary.push('歌词取样冲突替代 ' + (previous[1] || '无') + ' → ' + (order[1] || '无'));
         }
     }
     if (!summary.length) {
@@ -53,6 +56,40 @@ function orderTable(result) {
             : `加权${metricLabels[reason]} ${percent(a[reason])} 对 ${percent(b[reason])}`;
         lines.push(`- ${labels[profile]}：${source} 排到 ${aheadOf} 前，${why}。`);
     }
+    return lines;
+}
+
+function alignmentReport({ replay, reason, references, conflicts, manual = [] }) {
+    const lines = ['', '### 歌词取样：当前 → 建议', '',
+        'MP3 复用播放地址。无损仅在播放源与首选参考源相同时改选冲突替代源。每次最多额外解析 1 次，失败退回随播分析，不串行重试。', '',
+        `无损场景去重后 ${references} 例，当前首选冲突 ${conflicts} 例。${reason}。`, '',
+        '| 模式 | 播放 / 播放未知 | 直接复用 | 额外解析 | 取样候选 | 随播 | 待核验 | 改选 / 新增 / 丢失 |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'];
+    const traffic = stats => {
+        if (!stats.candidate) return '—';
+        const mean = stats.kbps / stats.candidate;
+        return [30, 60].map(seconds => (mean * seconds / 8000).toFixed(2)).join(' / ');
+    };
+    const estimates = [];
+    for (const [profile, sample] of Object.entries(replay)) {
+        const { current, proposed, plays, missingPlayback, changed, gains, losses } = sample;
+        const pair = field => current[field] + ' → ' + proposed[field];
+        lines.push(`| ${labels[profile]} | ${plays} / ${missingPlayback} | ${pair('direct')} | ${pair('lookups')} | ${pair('candidate')} | ${pair('passive')} | ${pair('unknown')} | ${changed} / +${gains} / −${losses} |`);
+        if (current.candidate || proposed.candidate) {
+            estimates.push(labels[profile] + ' ' + traffic(current) + ' → ' + traffic(proposed));
+        }
+    }
+    lines.push('', '固定建议播放顺序，单独比较取样配置。仅回放具名匹配源，不含官方流和 auto；各模式是独立情景，不相加。新增 / 丢失只计双方结果明确的配对。');
+    for (const { source, role, net, addedLookups } of manual) {
+        lines.push('', `- 仅观察：${source} 作为${role}，配对净增 ${net} 个候选，但有 ${addedLookups} 例需新增解析，不纳入自动建议。`);
+    }
+    if (Object.values(replay).some(({ current, proposed }) => current.partial || proposed.partial)) {
+        lines.push('', '旧记录仅通过格式与分段、缺少时长或编码延迟证据的计入待核验，不算失败。');
+    }
+    lines.push('候选仅代表格式、分段及两项时长检查通过；不代表同一录音或纠偏成功。', '',
+        '**每个候选的音频净流量估算（30 秒 / 60 秒，MB）**',
+        estimates.length ? estimates.join('；') : '暂无可核验的候选。', '',
+        '128 kbps：0.48 / 0.96；192：0.72 / 1.44；256：0.96 / 1.92；320：1.20 / 2.40。未含文件头、边距与录音核验，快速路径上限 2.6 MB、20 秒。');
     return lines;
 }
 
@@ -126,6 +163,7 @@ export function formatWeeklySourceReport(result) {
             if (notes.length) lines.push(`- ${name}：${notes.join('；')}。`);
         }
         lines.push('', ...comparisons(result.comparison));
+        if (result.alignment) lines.push(...alignmentReport(result.alignment));
     }
     lines.push(...formatFailures(metrics));
     if (metrics.length) {
@@ -136,7 +174,14 @@ export function formatWeeklySourceReport(result) {
             const time = item.medianMs === null ? '—' : item.medianMs + ' ms';
             lines.push(`| ${item.source} | ${item.successes}/${item.attempts} | ${item.exclusiveHits} | ${percent(item.flacRate)} | ${percent(item.hiresRate)} | ${time} |`);
         }
-        lines.push('', '独立命中按同日同曲仅该来源成功的次数统计。', ...formatSampleMetrics(metrics), '', '</details>');
+        lines.push('', '独立命中按同日同曲仅该来源成功的次数统计。', ...formatSampleMetrics(metrics));
+        if (result.alignment) {
+            lines.push('', '取样参考源至少需要 3 天、6 首不同歌曲有分段和计时证据，且有 18 次有效检测。达标不等于自动推荐。', '');
+            for (const item of metrics.filter(item => item.sampleable)) {
+                lines.push(`- ${item.source}：分段通过 ${item.sampleDays} 天 / ${item.sampleSongs} 首，含计时证据 ${item.timedDays} 天 / ${item.timedSongs} 首。`);
+            }
+        }
+        lines.push('', '</details>');
     }
     if (history.length) {
         lines.push('', '<details>', '<summary>检测记录与排序依据</summary>', '', '| 日期 | 北京时间 | 状态 |', '| --- | --- | --- |');

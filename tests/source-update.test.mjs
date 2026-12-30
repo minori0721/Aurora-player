@@ -294,7 +294,40 @@ test('nonzero Range probe keeps separate timing and failures do not penalize pla
         assert.deepEqual(calls,['bytes=0-4095','bytes=800000-804095']);
         assert.equal(row.ok,true);
         assert.equal(row.rangeOk,ok);
+        assert.equal(row.timingOk, false); // Short first header, independent of the middle range.
         assert.equal(row.mode,'CBR');
         assert.ok(row.rangeMs >= 0);
+    }
+});
+
+test('sample timing reuses existing 4 KiB reads and excludes large ID3 tags from payload duration', async () => {
+    for (const id3 of [0, 20000]) {
+        const offset = id3 ? id3 + 10 : 0;
+        const size = 1600000 + offset;
+        const fixture = new Uint8Array(mp3Fixture({ bitrate: 128, id3 }));
+        new DataView(fixture.buffer).setUint32(offset + 44, Math.round(100 * 44100 / 1152));
+        const starts = [];
+        let lookups = 0;
+        const fetchImpl = async (url, options) => {
+            if (new URL(url).hostname === 'api.test') {
+                lookups++;
+                return json({ code: 200, data: 'https://cdn.test/sample.mp3' });
+            }
+            const start = Number(options.headers.Range.match(/bytes=(\d+)-/)[1]);
+            starts.push(start);
+            const body = new Uint8Array(4096);
+            body.set(start > offset ? fixture.subarray(offset) : fixture.subarray(start, start + 4096));
+            return new Response(body, { status: 206, headers: {
+                'content-range': `bytes ${start}-${start + 4095}/${size}`,
+                'access-control-allow-origin': '*', 'access-control-expose-headers': 'Content-Range'
+            } });
+        };
+        const row = await probeSource({ source: 'a', sample: { id: 1, durationMs: 100000 },
+            apiBase: 'https://api.test', fetchImpl });
+        assert.equal(lookups, 1);
+        assert.deepEqual(starts, [0, ...(offset ? [offset] : []), size / 2]);
+        assert.ok(row.ok && row.rangeOk && row.timingOk);
+        assert.equal(row.payloadSeconds, 100);
+        assert.ok(Math.abs(row.frameSeconds - 100) < .02);
     }
 });

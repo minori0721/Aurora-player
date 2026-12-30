@@ -127,7 +127,7 @@ test('weekly PR shows the original catalog, new source, changed first choices an
     assert.equal(weeklyTitle(result), 'chore: 音源更新：新增 fresh，无损首选 a → fresh，Hi-Res首选 a → fresh');
     const body = formatWeeklySourceReport(result);
     assert.match(body, /普通 \| a → b → auto \| a → fresh → b → auto/);
-    assert.match(body, /歌词取样 \| a \| 不变/);
+    assert.match(body, /歌词取样 \| 首选 a；冲突替代 无 \| 不变/);
     assert.match(body, /2026-11-09 \| 11:10:00/);
     assert.match(body, /fresh \| — \| — \| — \| 6\/6 \| 6\/6 \| — \| 6\/6/);
     assert.match(body, /备用来源无机会补救/);
@@ -357,10 +357,10 @@ test('a directory outage freezes alignment and keeps separate profile membership
     for (const day of records) for (const row of day.rows) row.rangeOk = false;
     assert.deepEqual(plan().orders.alignment, ['a', null]);
     records[0].directory.fallback = false;
-    assert.deepEqual(plan().orders.alignment, [null]);
+    assert.deepEqual(plan().orders.alignment, initial.alignment);
 });
 
-test('alignment ranking requires measured ranges; legacy snapshots preserve the previous choice', () => {
+test('no FLAC opportunities or missing timing evidence cannot change alignment', () => {
     const initial = {...orders(['a','b']), alignment:['a',null]};
     const report = records => planWeeklySourceUpdate(records,{now:NOW,orders:initial});
     const old = week(age=>snapshot(age));
@@ -368,12 +368,133 @@ test('alignment ranking requires measured ranges; legacy snapshots preserve the 
     const cfg = bitrateKbps => ({mode:'CBR',rangeOk:true,rangeMs:100,bitrateKbps});
     const records = week(age=>snapshot(age, {a:6,b:6},{a:cfg(320),b:cfg(128)}));
     const r = report(records.map(validateSourceSnapshot));
-    assert.deepEqual(r.orders.alignment,['b','a',null]);
+    assert.deepEqual(r.orders.alignment,initial.alignment);
+    assert.equal(r.alignment.references, 0);
+    assert.equal(r.alignment.replay.balanced.current.partial, 42);
     assert.deepEqual(r.orders.balanced,initial.balanced);
     assert.match(formatWeeklySourceReport(r),/MP3 128 CBR/);
     for (const day of records) for (const row of day.rows) {
         if (row.source === 'b') row.rangeOk = false;
         else row.mode = 'VBR';
     }
-    assert.deepEqual(report(records).orders.alignment,[null]);
+    assert.deepEqual(report(records).orders.alignment,initial.alignment);
+});
+
+const mp3 = bitrateKbps => ({ mode: 'CBR', rangeOk: true, rangeMs: 100, bitrateKbps,
+    timingOk: true, frameSeconds: 100.05, payloadSeconds: 100.08 });
+const flac = { format: 'flac', bits: 16, durationSeconds: 100 };
+const sampleWeek = (rate = 320) => week(age => snapshot(age, { a: 6, b: 6, f: 6 },
+    { a: mp3(320), b: mp3(rate), f: flac }));
+const profiles = { balanced: ['a', 'b', 'f', null], lossless: ['f', 'a', 'b', null],
+    hires: ['f', 'a', 'b', null], alignment: ['a', null] };
+const weekly = (records, alignment = profiles.alignment) =>
+    planWeeklySourceUpdate(records, { now: NOW, orders: { ...profiles, alignment } });
+
+test('a second working reference without conflicts does not create a PR or a second call', () => {
+    const records = sampleWeek();
+    const result = weekly(records);
+    assert.equal(result.changed, false);
+    assert.equal(result.alignment.references, 42);
+    assert.equal(result.alignment.conflicts, 0);
+    const { balanced, lossless } = result.alignment.replay;
+    assert.equal(balanced.current.direct, 42);
+    assert.equal(balanced.current.lookups, 0);
+    assert.equal(lossless.current.candidate, 42);
+    assert.equal(lossless.current.lookups, 42);
+    assert.equal(lossless.changed, 0);
+    for (const day of records) for (const row of day.rows) {
+        if (row.source === 'a') row.rangeOk = false;
+    }
+    const fallback = weekly(records, ['a', 'b', null]).alignment.replay.lossless;
+    assert.equal(fallback.current.passive, 42);
+    assert.equal(fallback.current.lookups, 42);
+    assert.equal(fallback.proposed.candidate, 42);
+    assert.equal(fallback.gains, 42);
+});
+
+test('a cheaper reference needs 18 known pairs across three days, six songs and meaningful savings', () => {
+    const records = sampleWeek(128).map(validateSourceSnapshot);
+    const result = weekly(records.slice(0, 3));
+    assert.deepEqual(result.orders.alignment, ['b', null]);
+    assert.equal(result.changed, true);
+    assert.match(weeklyTitle(result), /歌词取样首选 a → b/);
+    assert.match(formatWeeklySourceReport(result), /无损 1.20 \/ 2.40 → 0.48 \/ 0.96/);
+    assert.equal(result.alignment.replay.lossless.paired, 18);
+    assert.equal(result.alignment.replay.lossless.proposed.lookups, 18);
+    assert.equal(result.alignment.replay.balanced.changed, 0);
+    assert.deepEqual(weekly(sampleWeek(288)).orders.alignment, profiles.alignment);
+    const row = records[0].rows.find(row => row.source === 'b');
+    delete row.timingOk;
+    assert.equal(weekly(records.slice(0, 3)).changed, false);
+    row.timingOk = true;
+    row.reason = 'CIRCUIT_OPEN';
+    row.ok = false;
+    assert.deepEqual(weekly(records).orders.alignment, profiles.alignment);
+    for (const day of records) for (const item of day.rows) {
+        if (item.source === 'b' && item.id === 6) item.timingOk = false;
+    }
+    assert.deepEqual(weekly(records).orders.alignment, profiles.alignment);
+});
+
+test('legacy MP3 rows, invalid timing and unmeasured sources stay unknown, never evidence for a change', () => {
+    const records = sampleWeek(128);
+    for (const day of records) for (const row of day.rows) {
+        if (row.source === 'a') {
+            if (row.id === 1) delete row.timingOk;
+            if (row.id === 2) row.payloadSeconds = '100';
+            if (row.id === 3) row.frameSeconds = Infinity;
+            if (row.id === 4) Object.assign(row, { ok: false, reason: 'CIRCUIT_OPEN' });
+            if (row.id === 5) row.payloadSeconds = 100.5;
+            if (row.id === 6) row.frameSeconds = 99.5;
+        }
+    }
+    const result = weekly(records);
+    const { lossless } = result.alignment.replay;
+    assert.equal(lossless.current.unknown, 28);
+    assert.equal(lossless.current.partial, 21);
+    assert.equal(lossless.current.passive, 14);
+    assert.equal(lossless.current.candidate, 0);
+    assert.deepEqual(result.orders.alignment, profiles.alignment);
+    assert.match(formatWeeklySourceReport(result), /旧记录仅通过格式与分段/);
+});
+
+test('a conflict alternative needs recoveries on two dates and two songs, not duplicate mode counts', () => {
+    const records = sampleWeek();
+    const conflict = (index, id) => {
+        const rows = records[index].rows.filter(row => row.id === id);
+        Object.assign(rows.find(row => row.source === 'a'), flac);
+        Object.assign(rows.find(row => row.source === 'f'), { ok: false });
+    };
+    conflict(0, 1);
+    conflict(1, 1);
+    assert.deepEqual(weekly(records).alignment.manual, []);
+    assert.deepEqual(weekly(records, ['a', 'f', null]).orders.alignment, ['a', 'f', null]);
+    conflict(1, 2);
+    const observation = weekly(records);
+    assert.deepEqual(observation.orders.alignment, profiles.alignment);
+    assert.deepEqual(observation.alignment.manual, [{ source: 'b', role: '冲突替代', net: 3, addedLookups: 3 }]);
+    assert.match(formatWeeklySourceReport(observation), /仅观察：b .*3 例需新增解析/);
+    const result = weekly(records, ['a', 'f', null]);
+    assert.deepEqual(result.orders.alignment, ['a', 'b', null]);
+    assert.equal(result.alignment.conflicts, 3);
+    assert.equal(result.alignment.replay.lossless.gains, 3);
+    assert.equal(result.alignment.replay.lossless.proposed.lookups, 42);
+    assert.equal(result.alignment.replay.lossless.current.lookups, 42);
+    assert.match(weeklyTitle(result), /冲突替代 f → b/);
+    assert.doesNotMatch(formatWeeklySourceReport(result), /歌词取样 \| a → b/);
+    records[0].directory.fallback = true;
+    assert.deepEqual(weekly(records, ['a', 'f', null]).orders.alignment, ['a', 'f', null]);
+});
+
+test('only proven retirement removes a missing reference without a measured replacement', () => {
+    const records = sampleWeek();
+    for (const day of records) {
+        day.directory = { available: ['f', 'b'], tested: ['a', 'b', 'f'] };
+        for (const row of day.rows) {
+            if (row.source === 'a') row.ok = false;
+            if (row.source === 'b') delete row.timingOk;
+        }
+    }
+    assert.deepEqual(weekly(records.slice(0, 6)).orders.alignment, profiles.alignment);
+    assert.deepEqual(weekly(records).orders.alignment, [null]);
 });

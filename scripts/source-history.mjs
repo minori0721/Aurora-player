@@ -1,5 +1,6 @@
 import { MATCH_SOURCE_ORDERS, MATCH_SOURCE_UPSTREAM } from '../src/netease/match-sources.js';
 import { directoryDiagnostics } from './check-match-sources.mjs';
+import { planAlignment } from './source-alignment.mjs';
 import { SOURCE_AUDIT_VERSION, sourceDay, highPrecision, summarizeSources, canSample, failureReason, isMeasured } from './update-match-sources.mjs';
 export { formatWeeklySourceReport, weeklyTitle } from './source-report.mjs';
 
@@ -7,6 +8,8 @@ const DAY = 86400000;
 const PROFILES = ['balanced', 'lossless', 'hires'];
 const sourceName = name => typeof name === 'string' && /^[a-z0-9_-]+$/.test(name);
 const safeId = id => Number.isSafeInteger(id) && id > 0;
+const seconds = value => Number.isFinite(value) && value > 0 && value <= 86400;
+const timedSample = row => canSample(row) && row.timingOk;
 
 // Whitelist fields before historical reports enter aggregation or Markdown.
 export function validateSourceSnapshot(raw) {
@@ -45,7 +48,14 @@ export function validateSourceSnapshot(raw) {
             || row.sampleRate < 8000 || row.sampleRate > 768000
             || (row.format === 'flac' && (!Number.isInteger(row.bits) || row.bits < 1 || row.bits > 64)))) return null;
         const audio = {};
+        if (row.ok && seconds(row.durationSeconds)) audio.durationSeconds = row.durationSeconds;
         if (row.ok && row.format === 'mp3') {
+            if (row.timingOk === false) audio.timingOk = false;
+            if (row.timingOk === true && seconds(row.frameSeconds) && seconds(row.payloadSeconds)) {
+                audio.timingOk = true;
+                audio.frameSeconds = row.frameSeconds;
+                audio.payloadSeconds = row.payloadSeconds;
+            }
             if (['CBR', 'VBR'].includes(row.mode)) audio.mode = row.mode;
             if (Number.isInteger(row.bitrateKbps) && row.bitrateKbps > 0 && row.bitrateKbps <= 640) audio.bitrateKbps = row.bitrateKbps;
             if (typeof row.rangeOk === 'boolean') audio.rangeOk = row.rangeOk;
@@ -170,6 +180,8 @@ export function planWeeklySourceUpdate(records, { now = new Date(), orders = MAT
             stableDays: daily.filter(day => day.successful.length >= 2).length,
             sampleDays: daily.filter(day => day.successful.some(canSample)).length,
             sampleSongs: new Set(successful.filter(canSample).map(row => row.id)).size,
+            timedDays: daily.filter(day => day.successful.some(timedSample)).length,
+            timedSongs: new Set(successful.filter(timedSample).map(row => row.id)).size,
             sampleRate: rate(canSample),
             compactRate: rate(row => canSample(row) && row.bitrateKbps <= 128),
             mediumRate: rate(row => canSample(row) && row.bitrateKbps <= 192),
@@ -208,23 +220,8 @@ export function planWeeklySourceUpdate(records, { now = new Date(), orders = MAT
         }
         next[profile] = ranked.map(item => item.source).concat(null);
     }
-    if (orders.alignment && latest.directory.fallback) {
-        next.alignment = [...orders.alignment];
-    } else if (orders.alignment) {
-        // Older artifacts have no range observations. Keep the last choice during migration.
-        const previous = orders.alignment.filter(source => accepted.some(item => item.source === source));
-        const measured = valid.filter(day => day.rows.some(row => row.rangeOk !== undefined)).length;
-        const candidates = accepted.filter(item => item.sampleDays >= 3 && item.sampleSongs >= 3 && !item.recentOutage);
-        candidates.sort((a,b) => {
-            for (const key of ['sampleRate','compactRate','mediumRate']) {
-                if (Math.abs(a[key]-b[key]) >= .1 - 1e-9) return b[key]-a[key];
-            }
-            const latency = item => item.p95Ms + (item.rangeP95Ms || 0);
-            if (Math.abs(latency(a)-latency(b)) >= 1000) return latency(a)-latency(b);
-            return Number(previous.includes(b.source))-Number(previous.includes(a.source));
-        });
-        next.alignment = (measured < 3 ? previous : candidates.map(item => item.source)).concat(null);
-    }
+    const alignment = orders.alignment && planAlignment(valid, orders.alignment, next, accepted);
+    if (alignment) next.alignment = alignment.order;
     return { ...base, status: 'ready', changed: JSON.stringify(next) !== JSON.stringify(orders), orders: next, metrics,
-        promotions, comparison: compareOrders(orders, next, observations) };
+        promotions, comparison: compareOrders(orders, next, observations), alignment };
 }
