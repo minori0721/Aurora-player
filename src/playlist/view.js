@@ -21,6 +21,37 @@ export function createPlaylistView({
     const pausePlaylistCovers = () => { playlistCovers.suspend(); playlistFade.suspend(); };
 
     let activePlaylistRow = null;
+    let currentObserver;
+    function watchCurrent(row) {
+        activePlaylistRow = row;
+        if (!currentObserver) return;
+        currentObserver.disconnect();
+        domService.el.plScrollCurrent.hidden = !queueService.playlist.length || queueService.curIdx < 0;
+        if (row) currentObserver.observe(row);
+    }
+
+    function initializeCurrentShortcut() {
+        const { plSidebar, plScrollCurrent } = domService.el;
+        if (!plScrollCurrent || !window.ResizeObserver || !window.IntersectionObserver) return;
+        const header = plSidebar.querySelector('.playlist-header');
+        let inset;
+        // A row behind the sticky header is still inside the drawer's scrollport.
+        const resize = new window.ResizeObserver(() => {
+            if (!header.offsetHeight) return;
+            const next = header.offsetHeight + parseFloat(window.getComputedStyle(plSidebar).paddingTop);
+            if (inset === next) return;
+            inset = next;
+            currentObserver?.disconnect();
+            currentObserver = new window.IntersectionObserver(entries => {
+                for (const entry of entries) {
+                    if (entry.target === activePlaylistRow) plScrollCurrent.hidden = entry.intersectionRatio >= .5;
+                }
+            }, { root: plSidebar, rootMargin: `-${inset}px 0px 0px`, threshold: .5 });
+            watchCurrent(activePlaylistRow);
+        });
+        resize.observe(header);
+    }
+
     let playlistIndexDigits = 0, sharedIndexDigits = 0;
     let searchQueue = queueService.playlist, searchTerms = [], searchKeys = [];
     let searchFrame = 0, composing = false, unfilteredScrollTop = 0;
@@ -39,13 +70,13 @@ export function createPlaylistView({
         if (index === queueService.curIdx) {
             row.classList.add('active');
             row.setAttribute('aria-current', 'true');
-            activePlaylistRow = row;
+            watchCurrent(row);
         }
         return row;
     }
 
     function releaseVirtualRow(row) {
-        if (activePlaylistRow === row) activePlaylistRow = null;
+        if (activePlaylistRow === row) watchCurrent(null);
         if (row._cover.dataset.coverSrc) playlistCovers.bind(row._cover, '');
         row._track = null;
     }
@@ -93,7 +124,8 @@ export function createPlaylistView({
 
     function updatePlaylistActiveItem() {
         const nextRow = rowAt(queueService.curIdx) || null;
-        if (activePlaylistRow !== nextRow) {
+        // An offscreen virtual selection and no selection both have a null row.
+        if (!nextRow || activePlaylistRow !== nextRow) {
             if (activePlaylistRow) {
                 activePlaylistRow.classList.remove('active');
                 playlistFade.invalidate(activePlaylistRow);
@@ -104,7 +136,7 @@ export function createPlaylistView({
                 playlistFade.invalidate(nextRow);
                 nextRow.setAttribute('aria-current', 'true');
             }
-            activePlaylistRow = nextRow;
+            watchCurrent(nextRow);
         }
         persistenceService.schedulePlaylistStateSave();
     }
@@ -345,7 +377,7 @@ export function createPlaylistView({
                 ? createVirtualRows(sidebar, domService.el.plContainer, bindVirtualRow, releaseVirtualRow)
                 : createPlaylistRows(domService.el.plContainer);
         }
-        activePlaylistRow = null;
+        watchCurrent(null);
         appendPlaylistRows(0, true);
         if (preservePosition) {
             if (focused) locateRow(queueService.indexOfTrack(focused))?.focus({ preventScroll: true });
@@ -422,6 +454,7 @@ export function createPlaylistView({
             initialized = true;
             playlistCovers.initialize();
             playlistFade.initialize();
+            initializeCurrentShortcut();
             domService.el.plClearTemporary?.addEventListener('click', () => queueService.clearTemporaryQueue());
             domService.el.plSearch?.addEventListener('input', event => { if (!event.isComposing) scheduleSearch(); });
             domService.el.plSearch?.addEventListener('compositionstart', () => { composing = true; window.cancelAnimationFrame(searchFrame); searchFrame = 0; });

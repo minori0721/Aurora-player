@@ -174,6 +174,20 @@ export function createBottomSheet({ panel, header, handle, body, controls, toolb
         }
     }
 
+    function helpToggled({ target }) {
+        if (!open || drag || body.inert || !target.hasAttribute('data-sheet-help')) return;
+        // Fit the disclosure unless the user has explicitly sized the sheet.
+        if (active && preferredHeight === null) {
+            const top = body.scrollTop;
+            body.style.flex = 'none';
+            defaultHeight = body.scrollHeight + MIN_HEIGHT;
+            body.style.removeProperty('flex');
+            write(defaultHeight);
+            body.scrollTop = top;
+        }
+        if (target.open) target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+
     const pointerUp = event => finishDrag(false, event);
     const pointerCancel = event => finishDrag(true, event);
     const transitionEnd = event => { if (event.target === panel && event.propertyName === 'height') panel.classList.remove('bottom-sheet-settling'); };
@@ -195,6 +209,7 @@ export function createBottomSheet({ panel, header, handle, body, controls, toolb
             handle.addEventListener('lostpointercapture', pointerCancel);
             handle.addEventListener('click', click);
             body.addEventListener('focusin', focusIn);
+            body.addEventListener('toggle', helpToggled, true);
             panel.addEventListener('transitionend', transitionEnd);
         },
         dispose() {
@@ -207,6 +222,7 @@ export function createBottomSheet({ panel, header, handle, body, controls, toolb
             handle.removeEventListener('lostpointercapture', pointerCancel);
             handle.removeEventListener('click', click);
             body.removeEventListener('focusin', focusIn);
+            body.removeEventListener('toggle', helpToggled, true);
             panel.removeEventListener('transitionend', transitionEnd);
             initialized = false;
         }

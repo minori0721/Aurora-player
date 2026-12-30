@@ -1,6 +1,6 @@
 import { lyricSyncKey, readLyricSettings, savePreference } from '../storage/preferences.js';
 import { analyzeLyrics } from './sync-audio.js';
-import { bindSyncInfo, bindSyncNotice } from './sync-notice.js';
+import { bindSyncNotice } from './sync-notice.js';
 import { findSyncRecord, saveSyncRecord, loadOffset, writeOffset, validOffset as valid } from './sync-records.js';
 import { isCredit } from './timeline.js';
 
@@ -189,7 +189,6 @@ export function createLyricSync(playback, source, refresh, cache) {
         const el = id => document.getElementById('sync-' + id);
         if (!el('track')) return;
         notice = bindSyncNotice(el, act);
-        bindSyncInfo(el);
         el('action').onclick = act;
         draw = () => {
             const ms = record && !record.pending ? record.ms : 0;

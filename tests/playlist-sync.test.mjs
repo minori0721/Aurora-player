@@ -660,15 +660,19 @@ test('pending song details survive compact persistence and restoration without b
     }
     t.mock.method(console, 'warn', () => {});
     let restored = false;
-    const title = new FakeElement();
-    const persistence = createPersistence({ queue, cache: { openIdb: async () => { throw new Error('offline'); } },
+    const title = new FakeElement(), warnings = [];
+    const persistence = createPersistence({ queue, cache: { openIdb: async () => { throw new Error('private database details'); } },
         content: { setMainMusicEntityLinks() {}, updateMusicMiniPlayer() {} }, covers: { setMainCover() {} },
-        dom: { el: { title, img: new FakeElement() } }, imports: {}, lyrics: { setArtistTag() {} }, debug: { log() {} },
+        dom: { el: { title, img: new FakeElement() } }, imports: {}, lyrics: { setArtistTag() {} },
+        debug: { log(message, level) { if (level === 'warn') warnings.push(message); } },
         playlistView: { renderPlaylist() {} }, playback: { queueReady() {} },
         onlinePlaylist: { restoreQueueSource() { restored = true; }, getPersistedQueueSource: () => source }
     });
     persistence.initialize(); await settle();
     assert.equal(restored, true); assert.equal(title.textContent, name);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /快照/);
+    assert.doesNotMatch(warnings[0], /private database details/);
     assert.equal(queue.playlist[0].songId, 4); assert.equal(queue.playlist[0].songData, undefined);
     host.document.dispatchEvent({ type: 'pagehide' }); await settle();
     let next = JSON.parse(host.localStorage.getItem('aurora_playlist_snapshot_v3'));

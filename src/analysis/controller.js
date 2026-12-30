@@ -131,14 +131,25 @@ export function createAnalysis({
         cancelLoopAnalysisRun();
     }
 
+    function revealFeedback() {
+        const { anaPanel, anaMsg } = domService.el;
+        if (!anaPanel.hidden && !anaPanel.inert && !anaMsg.closest?.('[inert]')) {
+            anaMsg.parentElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
+    }
+
     async function runAnalysis() {
         if (domService.el.anaRun?.disabled) return;
-        if (!playbackService.audioBuffer && !playbackService.isStreaming) { domService.el.anaMsg.textContent = '请先加载音频'; return; }
+        if (!playbackService.audioBuffer && !playbackService.isStreaming) {
+            domService.el.anaMsg.textContent = '请先加载音频';
+            return revealFeedback();
+        }
 
         const roughA = parseFloat(domService.el.anaStart.value);
         const roughB = parseFloat(domService.el.anaEnd.value);
         if (!Number.isFinite(roughA) || !Number.isFinite(roughB) || roughA < 0 || roughB - roughA < 0.25) {
-            domService.el.anaMsg.textContent = "请输入有效的 A/B 时间，区间至少 0.25 秒"; return;
+            domService.el.anaMsg.textContent = "请输入有效的 A/B 时间，区间至少 0.25 秒";
+            return revealFeedback();
         }
 
         cancelPreviewTimer();
@@ -151,7 +162,7 @@ export function createAnalysis({
         const runButtonText = domService.el.anaRun?.textContent;
         if (domService.el.anaRun) {
             domService.el.anaRun.disabled = true;
-            domService.el.anaRun.textContent = "⏳ 匹配中...";
+            domService.el.anaRun.textContent = "匹配中…";
         }
 
         let sourceBuffer = playbackService.audioBuffer;
@@ -162,7 +173,7 @@ export function createAnalysis({
         const loopEditVersion = loopService.getLoopEditVersion(track);
         const previousConfiguration = loopService.getLoopConfiguration();
         const previousKey = configurationKey(previousConfiguration);
-        const run = { buttonText: runButtonText || "✨ 开始精确匹配", cancelWait: null, applied: false };
+        const run = { buttonText: runButtonText || "开始匹配", cancelWait: null, applied: false };
         loopAnalysisRun = run;
         const isCurrent = () => loopAnalysisRun === run && playbackService.isPlaybackActionCurrent(playToken)
             && inputRevision === analysisInputRevision
@@ -213,13 +224,13 @@ export function createAnalysis({
                     + (previousConfiguration ? `\n原循环周期 ${(previousConfiguration.end - previousConfiguration.start).toFixed(5)}s` : '')
                     + loudnessHint;
                 updateResultActions();
-                domService.el.anaMsg.style.color = confidence >= 80 ? '#27ae60' : '#b06b00';
+                domService.el.anaMsg.style.color = confidence >= 80 ? '#207344' : '#905600';
                 domService.el.anaMsg.textContent = `已生成候选 [${modeLabel}] · 匹配评分 ${confidence.toFixed(1)}/100${tookText}，原循环保持不变`;
                 if (!previousConfiguration) run.applied = applyAnalysisResult(true);
                 debugService.log(`循环候选 [${modeLabel}]：${result.start.toFixed(5)}s -> ${result.end.toFixed(5)}s，评分 ${confidence.toFixed(1)}/100${tookText}，${run.applied ? '已自动应用' : '等待确认'}`, confidence >= 80 ? 'success' : 'warn');
             } else {
-                domService.el.anaMsg.textContent = `❌ 没有可靠接缝 [${modeLabel}] (最高评分: ${confidence.toFixed(1)}/100${tookText})，请把 A/B 粗点靠近重复段。`;
-                domService.el.anaMsg.style.color = "#e74c3c";
+                domService.el.anaMsg.textContent = `没有可靠接缝 [${modeLabel}] (最高评分: ${confidence.toFixed(1)}/100${tookText})，请把 A/B 粗点靠近重复段。`;
+                domService.el.anaMsg.style.color = "#b3342a";
                 debugService.log(`循环匹配未找到可靠接缝 [${modeLabel}]，最高评分 ${confidence.toFixed(1)}/100${tookText}`, 'error');
             }
         } catch (e) {
@@ -229,6 +240,7 @@ export function createAnalysis({
         } finally {
             if (loopAnalysisRun === run && domService.el.anaRun) {
                 if (!isCurrent()) domService.el.anaMsg.textContent = '';
+                else revealFeedback();
                 loopAnalysisRun = null;
                 domService.el.anaRun.disabled = false;
                 domService.el.anaRun.textContent = run.buttonText;

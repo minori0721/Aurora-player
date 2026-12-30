@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "noEmit": true,
+    "module": "preserve",
+    "target": "ES2022",
+    "types": []
+  },
+  "include": ["src/**/*.js", "src/**/*.d.ts", "tests/types/*.ts"],
+  "exclude": ["src/vendor"]
+}

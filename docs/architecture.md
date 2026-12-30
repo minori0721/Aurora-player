@@ -50,6 +50,7 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/ui/track-header.js` | 桌面多行标题位移、顶部工具栏间距与尺寸观察 |
 | `src/ui/toolbar-visibility.js` | 顶部工具栏的闲置隐藏、交互唤醒与焦点保护 |
 | `src/ui/bottom-sheet.js` | 手机智能分析、循环设定和设置面板共用的自由高度抽屉、边缘吸附、触摸与可视视口适配 |
+| `src/ui/panel-info.js` | 匹配策略与歌词纠偏的悬浮说明；在滚动容器外定位，统一管理悬停、固定和关闭时的事件清理 |
 | `src/ui/music-visuals.js` | 频谱分带、峰值回落和波浪响应 |
 | `src/ui/visual-clock.js` | 特效刷新周期估计、动态分频与独立采样时钟 |
 | `src/ui/background-field.js` | 封面空间采样、加权模糊、色调映射与 WebGL 网格 |
@@ -101,6 +102,10 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 ## 检查与发布
 
 运行 `npm run check`、`npm test`、`npm run build`。静态检查验证未解析变量、模块导入环、外部脚本/样式、残留内联动作及版本占位符；测试覆盖纯函数、模拟播放状态、Worker 协议与构建产物。
+
+`npm run check` 还会运行 `npm run typecheck`（`tsc --noEmit`）。按文件使用 `// @ts-check` 开启 JavaScript 类型检查，不要求全仓迁移到 TypeScript。首批覆盖服务装配、播放状态与媒体会话、预取、歌曲归一化、播放列表持久化及备份。新增服务时在 `src/services.d.ts` 中引用工厂返回类型；方法签名由实现推导。`tests/types/` 中的反例只在编译时验证，不打包进播放器。外部 API 和导入文件仍需运行时校验。
+
+取消、释放已停止的音频节点、可选浏览器能力不支持等预期异常允许静默降级。异步任务失败要释放自己持有的状态，不覆盖后续任务。歌单恢复和旧账号缓存清理失败记录固定诊断信息，不把原始响应、存储内容或凭据写入日志。
 
 用独立会话打开本地构建后，在仓库根目录运行 `playwright-cli -s=aurora-review run-code --filename=tests/browser/motion.js`，检查桌面和手机布局下的进度条悬停位置、缓冲裁剪、歌单快捷按钮退场、面板快速重开、焦点恢复与减少动态效果。
 

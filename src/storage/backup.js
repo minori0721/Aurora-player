@@ -1,3 +1,4 @@
+// @ts-check
 import { MANUAL_PREFIX, AUTO_KEYS, migrateSync } from '../lyrics/sync-records.js';
 import { scanStore, transact } from './transaction.js';
 import { readPresets } from './loop-presets.js';
@@ -80,6 +81,12 @@ function mergeRecords(store, data) {
     }
 }
 
+/**
+ * @param {import('../services.js').Services['cache']} cache
+ * @param {import('../services.js').Services['persistence']} persistence
+ * @param {unknown} raw
+ * @param {{playlist?: boolean, preferences?: boolean}} options
+ */
 export async function importBackup(cache, persistence, raw, { playlist, preferences } = {}) {
     const data = backupData(raw);
     await migrateSync(cache);

@@ -321,6 +321,14 @@
         </div>
     </div>
 
+    <dl class="panel-tip" id="strategy-help" role="tooltip" hidden>
+        <dt>均衡</dt><dd>逐帧检查，兼顾速度和精度。</dd>
+        <dt>速度优先</dt><dd>跳帧扫描，适合快速试算。</dd>
+        <dt>准确优先</dt><dd>细查更多候选，耗时更长。</dd>
+    </dl>
+    <p class="panel-tip" id="sync-detect-help" role="tooltip" hidden>只检测带逐字时间的歌词。发现偏移时会提醒你，流式播放每首最多额外读取 2.6 MB 音频。</p>
+    <p class="panel-tip" id="sync-auto-help" role="tooltip" hidden>逐字歌词的偏移经两段声音确认后，在前奏或间奏自动调整。其他建议由你决定，调整后可以撤销。手动设置优先。</p>
+
     <div class="panel-float" id="sync-panel" hidden inert aria-hidden="true">
         <div class="bottom-sheet-header" id="sync-sheet-header">
             <button class="bottom-sheet-handle" id="sync-sheet-handle" type="button" aria-label="展开或收拢设置" aria-expanded="true" aria-controls="sync-sheet-body"><span aria-hidden="true"></span></button>
@@ -348,16 +356,14 @@
             </fieldset>
             <div class="panel-row sync-option">
                 <label for="sync-detect">逐字歌词偏移检测</label>
-                <button class="sync-info" id="sync-detect-info" type="button" aria-label="逐字歌词偏移检测说明" aria-expanded="false" aria-controls="sync-detect-help"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></button>
+                <button class="panel-info" id="sync-detect-info" type="button" aria-label="逐字歌词偏移检测说明" aria-expanded="false" aria-describedby="sync-detect-help"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></button>
                 <label class="settings-switch"><input id="sync-detect" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></label>
             </div>
-            <p class="sync-help" id="sync-detect-help" hidden>只检测带逐字时间的歌词。发现偏移时会提醒你，流式播放每首最多额外读取 2.6 MB 音频。</p>
             <div class="panel-row sync-option sync-dependent">
                 <label for="sync-auto">逐字歌词自动纠偏</label>
-                <button class="sync-info" id="sync-auto-info" type="button" aria-label="逐字歌词自动纠偏说明" aria-expanded="false" aria-controls="sync-auto-help"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></button>
+                <button class="panel-info" id="sync-auto-info" type="button" aria-label="逐字歌词自动纠偏说明" aria-expanded="false" aria-describedby="sync-auto-help"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></button>
                 <label class="settings-switch"><input id="sync-auto" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></label>
             </div>
-            <p class="sync-help" id="sync-auto-help" hidden>逐字歌词的偏移经两段声音确认后，在前奏或间奏自动调整。其他建议由你决定，调整后可以撤销。手动设置优先。</p>
             <label class="panel-row desktop-only">本地歌曲自动匹配云词<span class="settings-switch"><input id="cloud-lyrics-switch-desktop" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></span></label>
             </div>
             <div id="storage-settings" hidden>
@@ -399,73 +405,85 @@
     <div class="panel-float" id="analyze-panel" hidden inert aria-hidden="true">
         <div class="bottom-sheet-header" id="analysis-sheet-header">
             <button class="bottom-sheet-handle" id="analysis-sheet-handle" type="button" aria-label="展开或收拢智能分析" aria-expanded="true" aria-controls="analysis-sheet-body" title="收拢智能分析"><span aria-hidden="true"></span></button>
-            <h4 class="panel-title"><span class="sheet-label-full">Loop Analyzer (智能对齐分析)</span><span class="sheet-label-short">智能分析</span><button class="panel-close" type="button" aria-label="关闭智能分析">&times;</button></h4>
+            <h4 class="panel-title">智能分析<button class="panel-close" type="button" aria-label="关闭智能分析">&times;</button></h4>
         </div>
         <div class="bottom-sheet-body" id="analysis-sheet-body">
-        <div style="font-size:0.8rem; color:#666; margin-bottom:10px;">
-            不知道在哪里设置循环点？试试智能分析！<br>
-            1. 粗略设置 A/B 点 (前后误差<2s)<br>
-            2. 点击“开始匹配”会自动寻找最佳接缝哦！
-        </div>
+        <details class="analysis-guide" data-sheet-help open>
+            <summary>如何设置无缝循环？<svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <ol>
+                <li>把重复段的起点设为 A，终点设为 B。两处误差尽量都在 2 秒内。</li>
+                <li>点「开始匹配」，自动寻找接缝。</li>
+                <li>试听接缝，听听 B 回到 A 是否自然。</li>
+            </ol>
+        </details>
         <div class="sheet-points">
-            <label class="panel-row" for="ana-start">
-                <span class="sheet-label-full">Rough Start (A)</span><span class="sheet-label-short">起点 A</span>
-                <input type="number" id="ana-start" class="panel-input" step="0.1" inputmode="decimal" placeholder="0.0" aria-label="智能分析粗略起点 A">
-            </label>
-            <label class="panel-row" for="ana-end">
-                <span class="sheet-label-full">Rough End (B)</span><span class="sheet-label-short">终点 B</span>
-                <input type="number" id="ana-end" class="panel-input" step="0.1" inputmode="decimal" placeholder="0.0" aria-label="智能分析粗略终点 B">
-            </label>
+            <div class="point-editor">
+                <label for="ana-start">起点 A<small>秒</small></label>
+                <input type="number" id="ana-start" class="panel-input" step="0.1" inputmode="decimal" placeholder="0.0" aria-label="智能分析粗略起点 A（秒）">
+                <div class="point-actions">
+                    <button class="glass-btn" data-action="capture" data-point="a" title="用当前播放位置设置起点 A">设为 A</button>
+                    <button class="glass-btn" data-action="preview" data-point="a" title="试听起点 A" aria-label="试听起点 A"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
+                </div>
+            </div>
+            <div class="point-editor">
+                <label for="ana-end">终点 B<small>秒</small></label>
+                <input type="number" id="ana-end" class="panel-input" step="0.1" inputmode="decimal" placeholder="0.0" aria-label="智能分析粗略终点 B（秒）">
+                <div class="point-actions">
+                    <button class="glass-btn" data-action="capture" data-point="b" title="用当前播放位置设置终点 B">设为 B</button>
+                    <button class="glass-btn" data-action="preview" data-point="b" title="试听终点 B" aria-label="试听终点 B"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
+                </div>
+            </div>
         </div>
-        <div class="panel-row">
-            <span>匹配算法</span>
-            <select id="ana-mode" class="panel-input" aria-label="智能分析匹配算法" style="width:130px;">
-                <option value="balanced" selected>均衡推荐</option>
+        <div class="analysis-strategy">
+            <label for="ana-mode">匹配策略</label>
+            <button class="panel-info" type="button" aria-label="匹配策略说明" aria-expanded="false" aria-describedby="strategy-help"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg></button>
+            <select id="ana-mode" class="panel-input" aria-label="智能分析匹配算法">
+                <option value="balanced" selected>均衡（推荐）</option>
                 <option value="fast">速度优先</option>
                 <option value="full">准确优先</option>
             </select>
         </div>
-
-        <div class="analyze-btn-group">
-            <button class="glass-btn" data-action="capture" data-point="a">📍 定位 A</button>
-            <button class="glass-btn" data-action="capture" data-point="b">📍 定位 B</button>
-        </div>
-        <div class="analyze-btn-group">
-            <button class="glass-btn" data-action="preview" data-point="a">🔊 试听 A</button>
-            <button class="glass-btn" data-action="preview" data-point="b">🔊 试听 B</button>
-        </div>
-
-        <button class="glass-btn big-btn" id="ana-run" data-action="analyze" style="margin-top:10px;">✨ 开始精确匹配</button>
-        <div id="ana-result" hidden>
-            <output id="ana-details" class="analysis-result-details" aria-label="循环匹配结果"></output>
-            <div class="analysis-result-actions">
-                <button class="glass-btn" type="button" data-action="preview-analysis">试听接缝</button>
-                <button class="glass-btn" type="button" id="ana-apply" data-action="apply-analysis" disabled>应用</button>
-                <button class="glass-btn" type="button" id="ana-restore" data-action="restore-analysis" disabled>还原</button>
-                <button class="glass-btn" type="button" id="ana-save" title="保存候选到循环存档" aria-label="保存候选到循环存档" disabled><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2zM12 7v6M9 10h6"/></svg></button>
+        <button class="glass-btn big-btn" id="ana-run" data-action="analyze">开始匹配</button>
+        <div class="analysis-feedback">
+            <div id="ana-msg" role="status"></div>
+            <div id="ana-result" hidden>
+                <output id="ana-details" class="analysis-result-details" aria-label="循环匹配结果"></output>
+                <div class="analysis-result-actions">
+                    <button class="glass-btn" type="button" data-action="preview-analysis">试听接缝</button>
+                    <button class="glass-btn" type="button" id="ana-apply" data-action="apply-analysis" disabled>应用</button>
+                    <button class="glass-btn" type="button" id="ana-restore" data-action="restore-analysis" disabled>还原</button>
+                    <button class="glass-btn" type="button" id="ana-save" title="保存候选到循环存档" aria-label="保存候选到循环存档" disabled><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2zM12 7v6M9 10h6"/></svg></button>
+                </div>
+                <div id="ana-save-status" role="status"></div>
             </div>
-            <div id="ana-save-status" role="status"></div>
         </div>
-        <button class="glass-btn big-btn" data-action="export-sli" style="margin-top:8px; background:#27ae60;">💾 导出 .sli 文件</button>
-        <div id="ana-msg" role="status" style="font-size:0.75rem; text-align:center; min-height:1.2em; margin-top:5px;"></div>
+        <button class="glass-btn" data-action="export-sli" title="导出当前生效的循环，不包含未应用的候选"><svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>导出当前循环 (.sli)</button>
         </div>
     </div>
 
     <div class="loop-panel panel-float" id="loop-panel" hidden inert aria-hidden="true">
         <div class="bottom-sheet-header" id="loop-sheet-header">
             <button class="bottom-sheet-handle" id="loop-sheet-handle" type="button" aria-label="展开或收拢循环设定" aria-expanded="true" aria-controls="loop-sheet-body" title="收拢循环设定"><span aria-hidden="true"></span></button>
-            <h4 class="panel-title"><span class="sheet-label-full">Loop Controller</span><span class="sheet-label-short">循环设定</span><button class="panel-close" type="button" aria-label="关闭循环设定">&times;</button></h4>
+            <h4 class="panel-title">循环设定<button class="panel-close" type="button" aria-label="关闭循环设定">&times;</button></h4>
         </div>
         <div class="bottom-sheet-body" id="loop-sheet-body">
-        <div class="panel-row"><span>开启循环</span><input type="checkbox" id="loop-enable" aria-label="开启循环"></div>
-        <div class="panel-row" style="background:rgba(0,0,0,0.05); padding:5px; border-radius:5px;"><span title="修正采样率">Base Rate (Hz)</span><input type="number" id="base-rate" class="panel-input" value="44100" step="100" aria-label="循环基准采样率"></div>
+        <label class="panel-row">开启循环<span class="settings-switch"><input type="checkbox" id="loop-enable" role="switch" aria-label="开启循环"><span class="settings-switch-track" aria-hidden="true"></span></span></label>
+        <label class="panel-row" for="base-rate">基准采样率 (Hz)<input type="number" id="base-rate" class="panel-input" value="44100" step="100" aria-label="循环基准采样率"></label>
         <div class="sheet-points">
-            <label class="panel-row" for="loop-start"><span class="sheet-label-full">Start (A)</span><span class="sheet-label-short">起点 A</span><input type="number" id="loop-start" class="panel-input" step="0.001" inputmode="decimal" value="0" aria-label="循环起点 A"></label>
-            <label class="panel-row" for="loop-end"><span class="sheet-label-full">End (B)</span><span class="sheet-label-short">终点 B</span><input type="number" id="loop-end" class="panel-input" step="0.001" inputmode="decimal" value="0" aria-label="循环终点 B"></label>
-        </div>
-        <div style="display:flex; gap:10px; margin-top:5px;">
-            <button class="glass-btn" style="flex:1; justify-content:center;" data-action="set-loop" data-point="a">Set A</button>
-            <button class="glass-btn" style="flex:1; justify-content:center;" data-action="set-loop" data-point="b">Set B</button>
+            <div class="point-editor">
+                <label for="loop-start">起点 A<small>秒</small></label>
+                <input type="number" id="loop-start" class="panel-input" step="0.001" inputmode="decimal" value="0" aria-label="循环起点 A（秒）">
+                <div class="point-actions">
+                    <button class="glass-btn" data-action="set-loop" data-point="a" title="用当前播放位置设置起点 A">设为 A</button>
+                </div>
+            </div>
+            <div class="point-editor">
+                <label for="loop-end">终点 B<small>秒</small></label>
+                <input type="number" id="loop-end" class="panel-input" step="0.001" inputmode="decimal" value="0" aria-label="循环终点 B（秒）">
+                <div class="point-actions">
+                    <button class="glass-btn" data-action="set-loop" data-point="b" title="用当前播放位置设置终点 B">设为 B</button>
+                </div>
+            </div>
         </div>
         <div id="loop-msg" role="status"></div>
         <div class="loop-presets">
@@ -493,7 +511,7 @@
         </div>
         <section id="history-items" aria-label="播放历史" hidden>
             <div class="history-options">
-                <label><input id="history-enable" type="checkbox">记录播放历史</label>
+                <label><span class="settings-switch"><input id="history-enable" type="checkbox" role="switch"><span class="settings-switch-track" aria-hidden="true"></span></span>记录播放历史</label>
                 <button id="history-clear" type="button">清空</button>
             </div>
             <div id="history-status" role="status"></div>

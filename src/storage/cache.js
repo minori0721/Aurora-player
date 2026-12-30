@@ -23,6 +23,7 @@ export function createRequestPriority(initial = 'normal') {
 }
 
 export function createCache({
+    debug,
     transfer: transferService
 } = {}) {
     // --- 请求队列与缓存工具 ---
@@ -236,9 +237,13 @@ export function createCache({
                 };
                 request.onerror = () => reject(request.error);
                 tx.oncomplete = () => resolve(removed);
-                tx.onerror = () => reject(tx.error);
+                tx.onabort = tx.onerror = () => reject(tx.error);
             });
-        } catch (_) { return 0; }
+        } catch {
+            // Logout must finish even if the browser denies access to old metadata.
+            debug?.log('旧版账号缓存清理未完成，请检查浏览器存储权限', 'warn');
+            return 0;
+        }
     }
 
     const publicJsonMemoryCache = new Map();
@@ -313,9 +318,12 @@ export function createCache({
                 };
                 request.onerror = () => reject(request.error);
                 tx.oncomplete = () => resolve(removed);
-                tx.onerror = () => reject(tx.error);
+                tx.onabort = tx.onerror = () => reject(tx.error);
             });
-        } catch (_) { return 0; }
+        } catch {
+            // Opportunistic pruning will run again after subsequent writes.
+            return 0;
+        }
     }
 
     function schedulePublicJsonCachePrune(bytes = 0) {
@@ -326,7 +334,7 @@ export function createCache({
             publicJsonPruneTimer = null;
             publicJsonWritesSincePrune = 0;
             publicJsonBytesSincePrune = 0;
-            prunePublicJsonCache().catch(() => {});
+            void prunePublicJsonCache();
         }, 1000);
     }
 
@@ -347,7 +355,7 @@ export function createCache({
                 tx.oncomplete = () => { if (updated) schedulePublicJsonCachePrune(entry.bytes); resolve(); };
                 tx.onabort = tx.onerror = () => reject(tx.error);
             });
-        } catch (_) {}
+        } catch { /* Missing byte estimates do not invalidate cached responses. */ }
     }
 
     function subscribeJsonRequest(record, signal) {
@@ -556,9 +564,8 @@ export function createCache({
         initialize() {
             if (initialized) return;
             initialized = true;
-            purgeSensitiveIdbCache().catch(() => {});
-
-            prunePublicJsonCache().catch(() => {});
+            void purgeSensitiveIdbCache();
+            void prunePublicJsonCache();
         }
     };
 }

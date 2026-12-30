@@ -1,9 +1,11 @@
+// @ts-check
 import { toHttps } from '../shared/text.js';
 import { createImportPathFields, normalizeImportKey } from '../playlist/paths.js';
 import { positiveMusicInteger } from '../netease/routes.js';
 import { normalizeMusicSong } from '../netease/models.js';
 import { PLAYER_STATE_SCHEMA, createCompactPlaylistState, inferLegacyTitle, normalizePersistedArtist, pickNewestPlaylistState, pickPlaylistSelectedIndex, storedDuration } from './playlist-schema.js';
 
+/** @param {Partial<import('../services.js').Services>} services */
 export function createPersistence({
     cache: cacheService,
     content: contentService,
@@ -77,7 +79,7 @@ export function createPersistence({
         const track = queueService.playlist[index];
         if (!track) return;
         const next = serializePlaylistTrack(track);
-        const unchanged = previous && previous.handle === next.handle
+        const unchanged = previous && previous.handle === (next.type === 'local' ? next.handle : undefined)
             && JSON.stringify({ ...previous, handle: undefined }) === JSON.stringify({ ...next, handle: undefined });
         if (!unchanged && index < queueService.basePlaylist.length && previous && !playlistStructureDirty) playlistDirtyTracks.set(index, next);
         schedulePlaylistStateSave(!unchanged && index < queueService.basePlaylist.length && (!previous || playlistStructureDirty));
@@ -102,6 +104,7 @@ export function createPersistence({
         };
     }
 
+    /** @returns {import('./playlist-schema.js').LocalTrack} */
     function serializeLocalTrack(track) {
         const file = track.file || track.asset?.file || null;
         const asset = track.asset || {};
@@ -120,6 +123,7 @@ export function createPersistence({
         return onlinePlaylistService.getPersistedQueueSource();
     }
 
+    /** @returns {import('./playlist-schema.js').StoredTrack} */
     function serializePlaylistTrack(track) {
         if (track?.netease) return { type: 'netease', ...serializeNeteaseTrack(track) };
         return serializeLocalTrack(track || {});
@@ -188,7 +192,10 @@ export function createPersistence({
                 tx.oncomplete = () => resolve({ state: stateRequest.result, selection: selectionRequest.result });
                 tx.onabort = tx.onerror = () => reject(tx.error || new Error('Playlist read failed'));
             });
-        } catch (_) { return { state: null, selection: null }; }
+        } catch {
+            debugService?.log('无法读取播放列表数据库，将尝试从本地快照恢复', 'warn');
+            return { state: null, selection: null };
+        }
     }
 
     async function writePlaylistTransaction(state, selection) {
@@ -346,8 +353,8 @@ export function createPersistence({
             const raw = localStorage.getItem(PLAYER_SNAPSHOT_KEY);
             const state = raw ? JSON.parse(raw) : null;
             return state && Array.isArray(state.tracks) ? state : null;
-        } catch (error) {
-            console.warn('Compact playlist restore failed:', error);
+        } catch {
+            debugService?.log('播放列表本地快照读取失败', 'warn');
             return null;
         }
     }
@@ -389,8 +396,8 @@ export function createPersistence({
                 localStorage.removeItem('aurora_saved_index');
             }
             return state;
-        } catch (error) {
-            console.warn('Legacy playlist migration failed:', error);
+        } catch {
+            debugService?.log('旧版播放列表迁移失败', 'warn');
             return null;
         }
     }
@@ -464,7 +471,7 @@ export function createPersistence({
                 const cover = toHttps(currentTrack.songData?.al?.picUrl);
                 if (cover) {
                     coversService.setMainCover(cover);
-                    domService.el.img.style.opacity = 1;
+                    domService.el.img.style.opacity = '1';
                 }
             } else {
                 domService.el.title.textContent = currentTrack.name;
@@ -477,8 +484,8 @@ export function createPersistence({
             const needsSelection = queueService.playlist.filter(track => track.needsFile && !track.fileHandle).length;
             debugService.log(`已从历史恢复 ${queueService.playlist.length} 首歌曲${needsFile ? `；${needsFile - needsSelection} 个本地文件可请求访问权限，${needsSelection} 个文件需重新选择` : ''}`, needsFile ? 'warn' : 'success');
             void onlinePlaylistService.restoreQueueSource(state.source, queueService.basePlaylist);
-        } catch (error) {
-            console.warn('Failed to restore playlist:', error);
+        } catch {
+            debugService?.log('播放列表恢复失败', 'warn');
         }
     }
 

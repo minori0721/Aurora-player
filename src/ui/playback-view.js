@@ -1,10 +1,12 @@
+// @ts-check
 import { fmtTime } from '../shared/text.js';
 
+/** @param {Partial<Pick<import('../services.js').Services, 'dom' | 'content' | 'controls' | 'render' | 'lyrics'>>} services */
 export function createPlaybackView({ dom, content, controls, render, lyrics } = {}) {
     let lastCanPause;
     function showTransport(canPause) {
         if (canPause !== lastCanPause) {
-            const button = dom.el.playBtn;
+            const button = /** @type {HTMLButtonElement} */ (dom.el.playBtn);
             // Material Icons play/pause paths, adapted SVG wrappers; Apache-2.0, see THIRD_PARTY_NOTICES.txt.
             button.innerHTML = canPause ? '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
             button.title = canPause ? '暂停' : '播放';
@@ -21,6 +23,7 @@ export function createPlaybackView({ dom, content, controls, render, lyrics } = 
 
     return {
         showTransport, showBuffered,
+        /** @param {import('../audio/playback.js').PlaybackStatus} status */
         showStatus(status, canPause) {
             dom.el.coverWrap.classList.toggle('playing', status === 'playing');
             dom.el.loadTip.style.display = status === 'loading' ? 'block' : 'none';
@@ -47,7 +50,7 @@ export function createPlaybackView({ dom, content, controls, render, lyrics } = 
         previous() { document.getElementById('prev-btn')?.click(); },
         next() { document.getElementById('next-btn')?.click(); },
         bindMode(mode, onChange) {
-            const select = document.getElementById('playback-mode');
+            const select = /** @type {HTMLSelectElement} */ (document.getElementById('playback-mode'));
             if (!select) return;
             select.value = mode;
             select.addEventListener('change', () => onChange(select.value));

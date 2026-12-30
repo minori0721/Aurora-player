@@ -1,3 +1,4 @@
+// @ts-check
 import { readPresets, makePreset, SLOT_COUNT } from './loop-presets.js';
 import { HISTORY_LIMIT } from './listening.js';
 import { getPersistedLocalTrackIdentity, storedDuration } from './playlist-schema.js';
@@ -16,16 +17,19 @@ function check(ok) {
     if (!ok) throw new Error('备份格式或数据不正确');
 }
 
+/** @returns {string} */
 function text(value) {
     check(typeof value === 'string' && value.length <= 8192);
     return value;
 }
 
+/** @returns {number} */
 function integer(n) {
     check(Number.isSafeInteger(n) && n >= 0);
     return n;
 }
 
+/** @returns {number} */
 function identifier(id) {
     check(integer(id) > 0);
     return id;
@@ -49,6 +53,7 @@ function details(song, report) {
     return { id: identifier(song.id), artists, album: { name: label(name, report), id: integer(id), picUrl: cover } };
 }
 
+/** @returns {import('./playlist-schema.js').StoredTrack} */
 function track(item, report) {
     if (item.type === 'local') {
         if (report && !normalizeImportPath(item.relativePath)) {
@@ -79,6 +84,7 @@ function queue(data, report) {
     if (data === null) return null;
     let selectedIndex = integer(data.selectedIndex);
     check(selectedIndex < Math.max(1, data.tracks.length));
+    /** @type {import('./playlist-schema.js').StoredTrack[]} */
     const tracks = [];
     for (const [index, item] of data.tracks.entries()) {
         if (index === data.selectedIndex) selectedIndex = tracks.length;
@@ -135,8 +141,14 @@ function loop({ key, slots, recent, selected }, report) {
 }
 
 // The same allowlist is applied in both directions, including nested objects.
+/** @typedef {Record<string, string | null | {detect: boolean, auto: boolean}>} BackupSettings */
+
+/** @returns {{format: 'aurora-player', version: 1, createdAt: number, playlist: ReturnType<typeof queue>,
+ * settings: BackupSettings, history: ReturnType<typeof listening>[],
+ * loops: ReturnType<typeof loop>[], offsets: {key: string, ms: number, manual: true}[]}} */
 function projectBackup(data, report) {
     check(data.format === 'aurora-player' && data.version === 1);
+    /** @type {BackupSettings} */
     const settings = {};
     for (const [key, allowed] of Object.entries(choices)) {
         check(allowed.includes(data.settings[key]));
@@ -173,6 +185,7 @@ export function backupData(data) {
     return projectBackup(data, null);
 }
 
+/** @param {{skipped?: number, shortened?: number}} report */
 export function projectExport(data, report = {}) {
     report.skipped = report.shortened = 0;
     return projectBackup(data, report);

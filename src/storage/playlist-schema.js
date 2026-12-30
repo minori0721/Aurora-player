@@ -1,8 +1,18 @@
+// @ts-check
 import { toHttps } from '../shared/text.js';
 import { normalizeImportKey } from '../playlist/paths.js';
 import { positiveMusicInteger } from '../netease/routes.js';
 
 const PLAYER_STATE_SCHEMA = 3;
+
+/**
+ * @typedef {{type: 'local', name: string, relativePath: string, size: number,
+ *   lastModified: number, handle?: FileSystemFileHandle, pathKey?: string}} LocalTrack
+ * @typedef {{type: 'netease', id: number, title: string, displayName: string,
+ *   artists: {id: number, name: string}[], album: import('../netease/models.js').AlbumSummary,
+ *   durationMs?: number, detailPending?: boolean, detailCheckedAt?: number}} OnlineTrack
+ * @typedef {LocalTrack | OnlineTrack} StoredTrack
+ */
 
 export function storedDuration(value) {
     const ms = Math.round(Number(value));
@@ -91,6 +101,7 @@ function normalizePersistedPlaylistState(state) {
     return normalized;
 }
 
+/** @param {Pick<LocalTrack, 'type' | 'relativePath' | 'size' | 'lastModified'> | OnlineTrack} track */
 export function getPersistedLocalTrackIdentity(track) {
     if (track?.type !== 'local') return null;
     if (track.size == null || track.lastModified == null) return null;

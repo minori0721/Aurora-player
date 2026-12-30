@@ -141,7 +141,7 @@ export function createControls({
 
             document.addEventListener('keydown', (e) => {
                 const target = e.target instanceof Element ? e.target : null;
-                if (panelsService.modalController.active || target?.closest('input, textarea, select, button, a[href], [contenteditable="true"], [role="button"], [role="slider"], [role="dialog"], [data-lyric-region]')) return;
+                if (panelsService.modalController.active || target?.closest('input, textarea, select, button, [data-sheet-help] summary, a[href], [contenteditable="true"], [role="button"], [role="slider"], [role="dialog"], [data-lyric-region]')) return;
                 if(e.code === 'Space') { e.preventDefault(); domService.el.playBtn.click(); }
                 else if (e.code === 'ArrowLeft') { if (playbackService.hasAudio) seekFromKeyboard(Math.max(0, playbackService.getCurrentTime() - 5)); }
                 else if (e.code === 'ArrowRight') { if (playbackService.hasAudio) seekFromKeyboard(Math.min(playbackService.playbackState.duration, playbackService.getCurrentTime() + 5)); }

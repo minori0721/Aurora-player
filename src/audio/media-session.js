@@ -1,3 +1,9 @@
+// @ts-check
+/**
+ * @param {{readState: () => {status: import('./playback.js').PlaybackStatus, hasAudio: boolean,
+ *   duration: number, position: number, running?: boolean}, play: () => void | Promise<unknown>,
+ *   pause: () => void, previous: () => void, next: () => void, seekTo: (seconds: number) => void}} controls
+ */
 export function createMediaSession({ readState, play, pause, previous, next, seekTo }, {
     session = globalThis.navigator?.mediaSession,
     setTimer = setTimeout,
@@ -79,7 +85,8 @@ export function createMediaSession({ readState, play, pause, previous, next, see
             if (typeof session?.setActionHandler === 'function') {
                 const actions = { play, pause, previoustrack: previous, nexttrack: next,
                     seekto: details => seek(details), seekbackward: details => seek(details, -1), seekforward: details => seek(details, 1) };
-                for (const [name, action] of Object.entries(actions)) {
+                for (const name of /** @type {(keyof typeof actions)[]} */ (Object.keys(actions))) {
+                    const action = actions[name];
                     if (typeof action !== 'function') continue;
                     try {
                         session.setActionHandler(name, details => {
@@ -88,7 +95,7 @@ export function createMediaSession({ readState, play, pause, previous, next, see
                             try {
                                 const result = action(details);
                                 sync();
-                                if (result?.then) {
+                                if (result && result.then) {
                                     const finish = () => { if (version === generation) sync(); };
                                     return Promise.resolve(result).then(finish, finish);
                                 }

@@ -142,7 +142,7 @@ export function createContent({
                     <button class="netease-item-name-btn" data-music-play aria-label="播放 ${escapeHtml(song.name)}">${escapeHtml(song.name)}</button>
                     <div class="netease-item-secondary">
                         ${musicArtistLinksHtml(song.artists)}
-                        ${song.album.name ? `<span class="music-separator">&middot;</span>${musicAlbumLinkHtml(song.album)}` : ''}
+                        ${song.album.name && !(meta.sourceType === 'album' && song.album.id === meta.sourceId) ? `<span class="music-separator">&middot;</span>${musicAlbumLinkHtml(song.album)}` : ''}
                     </div>
                 </div>
                 <span class="netease-item-duration">${fmtTime(song.durationMs / 1000)}</span>

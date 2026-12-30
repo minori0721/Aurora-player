@@ -1,4 +1,5 @@
 import { createBottomSheet } from './bottom-sheet.js';
+import { bindPanelInfo } from './panel-info.js';
 
 export function createPanels({
     controls: controlsService,
@@ -14,7 +15,7 @@ export function createPanels({
         handle: document.getElementById(`${prefix}-handle`), body: document.getElementById(`${prefix}-body`),
         controls: document.querySelector('.controls-row'), toolbar: document.querySelector('.top-bar'), label
     })]));
-    let lastSheetId = null;
+    let lastSheetId = null, closeInfo;
     const floatingPanels = new Map([
         ['playlist-sidebar', 'toggle-list'], ['loop-panel', 'toggle-loop-panel'],
         ['analyze-panel', 'toggle-analyze'], ['vol-popup', 'vol-btn'],
@@ -31,6 +32,7 @@ export function createPanels({
     function setFloatingPanel(id, open) {
         const state = floatingPanels.get(id);
         if (!state) return false;
+        closeInfo?.();
         const { panel, triggerId } = state;
         open = Boolean(open);
         if (open && sheets.has(id)) {
@@ -111,6 +113,7 @@ export function createPanels({
         inertState: [],
         open(overlay, closeHandler) {
             if (this.active === overlay) return;
+            closeInfo?.();
             if (this.active && this.closeHandler) this.closeHandler();
             controlsService.syncToolbarVisibility();
             this.active = overlay;
@@ -172,6 +175,7 @@ export function createPanels({
             if (initialized) return;
             initialized = true;
             sheets.forEach(sheet => sheet.initialize());
+            closeInfo = bindPanelInfo();
             compact.addEventListener('change', () => {
                 if (compact.matches) hideOtherSheets(floatingPanels.get(lastSheetId)?.open
                     ? lastSheetId : [...sheets.keys()].find(id => floatingPanels.get(id).open));

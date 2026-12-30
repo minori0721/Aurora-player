@@ -1,3 +1,4 @@
+// @ts-check
 import { createPlayback } from './audio/playback.js';
 import { createPlaybackView } from './ui/playback-view.js';
 import { createListening } from './playlist/listening.js';
@@ -41,6 +42,7 @@ import { CLOUD_WORKER_SOURCE } from 'aurora:cloud-worker';
 import { SYNC_WORKER_SOURCE } from 'aurora:sync-worker';
 
 // Install live interfaces before starting events or asynchronous initialization.
+/** @type {import('./services.js').Services} */
 const ports = createPorts([
     'playback', 'playbackView', 'download', 'onlinePlaylist', 'lyrics', 'auth', 'controls', 'debug',
     'resolver', 'prefetch', 'transfer', 'analysis', 'loop', 'queue', 'render', 'imports',

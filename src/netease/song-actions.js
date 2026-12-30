@@ -92,7 +92,7 @@ export function createSongActions({ api, auth, cache, myPlaylists, debug } = {})
             button.setAttribute('aria-pressed', String(active));
             button.dataset.likeState = known(id) === undefined ? 'unknown' : active ? 'liked' : 'unliked';
         }
-        const label = !loggedIn ? '登录后收藏歌曲'
+        const label = !loggedIn ? (like ? '登录后喜欢' : '登录后加入歌单')
             : like ? active ? '取消喜欢' : '喜欢' : '加入歌单';
         button.title = label;
         button.setAttribute('aria-label', label);

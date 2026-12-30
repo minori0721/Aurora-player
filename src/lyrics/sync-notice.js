@@ -62,14 +62,3 @@ export function bindSyncNotice(el, act) {
         }
     };
 }
-
-export function bindSyncInfo(el) {
-    for (const name of ['detect', 'auto']) {
-        const button = el(name + '-info'), text = el(name + '-help');
-        button.title = text.textContent;
-        button.onclick = () => {
-            text.hidden = !text.hidden;
-            button.setAttribute('aria-expanded', String(!text.hidden));
-        };
-    }
-}

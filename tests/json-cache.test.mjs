@@ -33,6 +33,29 @@ function fixture(t) {
     return { cache, indexedDB, calls, state, seed };
 }
 
+test('an abort-only legacy purge settles for logout, reports no private data and permits the next cleanup', async t => {
+    const { indexedDB } = fixture(t);
+    const logs = [];
+    const cache = createCache({ debug: { log(message) { logs.push(message); } } });
+    const db = await cache.openIdb();
+    const transaction = db.transaction;
+    db.transaction = () => {
+        const tx = { objectStore: () => ({ openCursor: () => ({}) }), error: new Error('private value') };
+        queueMicrotask(() => tx.onabort?.());
+        return tx;
+    };
+    const result = await Promise.race([cache.purgeSensitiveIdbCache(), settle().then(() => 'pending')]);
+    assert.equal(result, 0);
+    assert.equal(logs.length, 1);
+    assert.doesNotMatch(logs[0], /private value/);
+    db.transaction = transaction;
+    const metadata = indexedDB.stores.get('metadata');
+    metadata.set('legacy?cookie=test', {});
+    metadata.set('public', {});
+    assert.equal(await cache.purgeSensitiveIdbCache(), 1);
+    assert.deepEqual([...metadata.keys()], ['public']);
+});
+
 test('clearing public cache keeps player data and does not cancel or refill from an older request', async t => {
     const { cache, indexedDB, seed, state, calls } = fixture(t);
     const metadata = indexedDB.stores.get('metadata'), player = indexedDB.stores.get('player-state');

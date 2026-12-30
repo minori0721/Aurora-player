@@ -289,6 +289,28 @@ test('standard media controls keep the real timeline across stream-to-PCM promot
     assert.equal(handlers.size, 7);
 });
 
+test('failed node cleanup cannot block pause or start a duplicate full download on resume', async t => {
+    const f = fixture(t);
+    await f.ready;
+    f.player.finishPlaybackLoad(f.load);
+    await tick();
+    await f.player.activateCompleteAudio('test');
+    const old = f.player.sourceNode;
+    let disconnected = false;
+    old.stop = () => { throw new Error('already stopped'); };
+    old.disconnect = () => { disconnected = true; throw new Error('already disconnected'); };
+    f.player.requestPlaybackPause();
+    assert.equal(disconnected, true);
+    assert.equal(old.onended, null);
+    assert.equal(f.player.sourceNode, null);
+    assert.equal(f.player.playbackState.status, 'paused');
+    await f.player.requestPlaybackPlay();
+    assert.equal(f.player.playbackState.status, 'playing');
+    assert.notEqual(f.player.sourceNode, old);
+    assert.equal(f.fullCalls, 1);
+    assert.equal(f.nextCalls, 0);
+});
+
 test('pause before metadata does not let the old pending play restart audio', async t => {
     const element = new Media(); element.manual = true;
     const f = fixture(t, element);

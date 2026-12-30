@@ -1,6 +1,6 @@
 {
   "name": "aurora-player",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -12,7 +12,8 @@
     "build:cloudflare": "node scripts/build.mjs --cloudflare",
     "test": "node --test \"tests/*.test.mjs\"",
     "bench:loop": "node scripts/loop-benchmark/run.mjs",
-    "check": "node scripts/check.mjs",
+    "check": "node scripts/check.mjs && npm run typecheck",
+    "typecheck": "tsc --noEmit",
     "sources:check": "node scripts/check-match-sources.mjs",
     "sources:audit": "node scripts/update-match-sources.mjs",
     "sources:weekly": "node scripts/summarize-match-sources.mjs",
@@ -22,6 +23,7 @@
     "acorn": "8.19.0",
     "esbuild": "0.28.2",
     "eslint-scope": "9.1.2",
+    "typescript": "5.9.3",
     "yaml": "2.9.1"
   }
 }

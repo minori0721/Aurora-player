@@ -1,6 +1,19 @@
+// @ts-check
 import { toHttps } from '../shared/text.js';
 import { positiveMusicInteger } from './routes.js';
 
+/**
+ * @typedef {{id: number, name: string, picUrl: string, albumSize: number, musicSize: number,
+ *   mvSize: number, briefDesc: string}} MusicArtist
+ * @typedef {{id: number, name: string, picUrl: string, artists: MusicArtist[], publishTime: number,
+ *   size: number, description: string, company: string, subType: string}} MusicAlbum
+ * @typedef {Pick<MusicAlbum, 'id' | 'name' | 'picUrl'>} AlbumSummary
+ * @typedef {{id: number, name: string, durationMs: number, artists: MusicArtist[], album: MusicAlbum,
+ *   picUrl: string, songData: {id: number, name: string, dt: number, duration: number,
+ *   ar: MusicArtist[], artists: MusicArtist[], al: AlbumSummary, album: AlbumSummary}}} MusicSong
+ */
+
+/** @returns {MusicArtist} */
 function normalizeMusicArtist(artist = {}) {
     return {
         id: positiveMusicInteger(artist.id, 0),
@@ -13,6 +26,7 @@ function normalizeMusicArtist(artist = {}) {
     };
 }
 
+/** @returns {MusicAlbum} */
 function normalizeMusicAlbum(album = {}) {
     const rawArtists = Array.isArray(album.artists) && album.artists.length
         ? album.artists : (album.artist ? [album.artist] : []);
@@ -29,6 +43,7 @@ function normalizeMusicAlbum(album = {}) {
     };
 }
 
+/** @returns {MusicSong} */
 function normalizeMusicSong(song = {}) {
     const rawArtists = song.ar || song.artists || [];
     const artists = rawArtists.filter(artist => artist && (artist.id || artist.name || artist.artistName)).map(normalizeMusicArtist);

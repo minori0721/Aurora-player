@@ -1,7 +1,10 @@
+// @ts-check
 import { checkAudioSize, completeAudioLimit, createMediaTransport, pcmSizeEstimate, readAudioDuration, readPlaybackPreference } from './media.js';
 import { createMediaSession } from './media-session.js';
 import { savePreference } from '../storage/preferences.js';
 
+/** @typedef {'idle' | 'loading' | 'playing' | 'paused' | 'error'} PlaybackStatus */
+/** @param {Partial<Pick<import('../services.js').Services, 'analysis' | 'debug' | 'download' | 'loop' | 'lyrics' | 'listening' | 'prefetch' | 'queue' | 'playbackView'>>} services */
 export function createPlayback({
     analysis: analysisService,
     debug: debugService,
@@ -48,15 +51,16 @@ export function createPlayback({
     async function unlockAudioContext(reason = 'play') {
         if (!actx || actx.state === 'closed') return false;
         try { playSilentUnlockBuffer(); } catch (_) {}
-        if (actx.state === 'running') return true;
+        const running = () => actx.state === 'running';
+        if (running()) return true;
 
         try {
             if (typeof actx.resume === 'function') await actx.resume();
             try { playSilentUnlockBuffer(); } catch (_) {}
-            if (actx.state !== 'running') {
+            if (!running()) {
                 logAudioUnlockWarning(`AudioContext 未启动(${reason})，iOS Safari 可能需要再点一次播放`);
             }
-            return actx.state === 'running';
+            return running();
         } catch (e) {
             logAudioUnlockWarning(`AudioContext 解锁失败(${reason}): ${e && e.message ? e.message : e}`);
             return false;
@@ -72,8 +76,10 @@ export function createPlayback({
     let pendingTransportPlay = null;
 
 
+    /** @type {Set<PlaybackStatus>} */
     const PLAYBACK_STATUSES = new Set(['idle', 'loading', 'playing', 'paused', 'error']);
 
+    /** @type {{status: PlaybackStatus, startTime: number, pauseTime: number, isPlaying: boolean, duration: number, error: string}} */
     const playbackState = { status: 'idle', startTime: 0, pauseTime: 0, isPlaying: false, duration: 0, error: '' };
 
     const stateView = Object.freeze({
@@ -344,9 +350,7 @@ export function createPlayback({
 
     function assertPlaybackActionCurrent(token, track = null) {
         if (isPlaybackActionCurrent(token, track)) return;
-        const error = new Error('stale');
-        error.stale = true;
-        throw error;
+        throw Object.assign(new Error('stale'), { stale: true });
     }
 
     function getPlaybackLoad(token, track = queueService.playlist[queueService.curIdx] || null) {
@@ -361,6 +365,13 @@ export function createPlayback({
             && isPlaybackActionCurrent(load.token, load.track);
     }
 
+    /**
+     * @param {ReturnType<typeof getPlaybackLoad>} load
+     * @param {ArrayBuffer} data
+     * @param {number} duration
+     * @param {Partial<Record<'flacInfo' | 'wavInfo' | 'mp3Info', {duration?: number, channels?: number}>>} probe
+     * @param {{promoting?: boolean, checkSource?: () => void}} options
+     */
     async function decodePlaybackLoad(load, data, duration = 0, probe = {}, { promoting = false, checkSource } = {}) {
         checkAudioSize(data.byteLength);
         const info = probe.flacInfo || probe.wavInfo || probe.mp3Info;
@@ -551,6 +562,16 @@ export function createPlayback({
         if (playbackState.isPlaying) startAudio(position);
     }
 
+    function releaseSource() {
+        const source = sourceNode;
+        if (!source) return;
+        sourceNode = null;
+        source.onended = null;
+        // An already stopped node must not prevent disconnect or block the next transport action.
+        try { source.stop(); } catch { /* Already inactive. */ }
+        try { source.disconnect(); } catch { /* Already detached. */ }
+    }
+
     function startAudio(offset, temporaryLoop = null, preview = false) {
         previewLoop = temporaryLoop;
         if (streamSession && !loopStateRequiresPcm()) {
@@ -581,10 +602,7 @@ export function createPlayback({
         playbackWantsPlay = true;
         transportVersion++;
         pendingTransportPlay = null;
-        if(sourceNode) {
-            try { sourceNode.onended = null; sourceNode.stop(); } catch(e) {}
-            try { sourceNode.disconnect(); } catch(e) {}
-        }
+        releaseSource();
         sourceNode = actx.createBufferSource();
         sourceNode.buffer = audioBuffer;
         sourceNode.connect(gainNode);
@@ -614,9 +632,7 @@ export function createPlayback({
         if (actx.state !== 'running') {
             unlockAudioContext('start-audio').then(unlocked => {
                 if (unlocked || sourceNode !== startedSource || !playbackState.isPlaying) return;
-                try { startedSource.onended = null; startedSource.stop(); } catch (_) {}
-                try { startedSource.disconnect(); } catch (_) {}
-                sourceNode = null;
+                releaseSource();
                 setPlaybackStatus('error', { error: '浏览器阻止了音频播放' });
                 logAudioUnlockWarning('音频被浏览器拦截了，请再点一次播放按钮');
             });
@@ -655,6 +671,7 @@ export function createPlayback({
         return true;
     }
 
+    /** @param {PlaybackStatus} nextStatus */
     function stopAudio(nextStatus = 'paused', { preserveLoad = false } = {}) {
         previewLoop = null;
         if (nextStatus === 'paused') {
@@ -662,7 +679,7 @@ export function createPlayback({
             transportVersion++;
             pendingTransportPlay = null;
         }
-        if(sourceNode) { try{sourceNode.onended=null; sourceNode.stop()}catch(e){}; sourceNode.disconnect(); sourceNode=null; }
+        releaseSource();
         streamSession?.media.pause();
         setPlaybackStatus(nextStatus);
         // 取消当前的网络请求
@@ -685,6 +702,7 @@ export function createPlayback({
 
     function loopStateRequiresPcm() { return !!previewLoop || queueService.playMode === 2 || loopService.loopState.active; }
 
+    /** @param {PlaybackStatus} status */
     function setPlaybackStatus(status, options = {}) {
         if (!PLAYBACK_STATUSES.has(status)) throw new TypeError(`Invalid playback status: ${String(status)}`);
         const nextStatus = status;

@@ -1,6 +1,8 @@
+// @ts-check
 import { createMediaTransport } from './media.js';
 import { createRequestPriority } from '../storage/cache.js';
 
+/** @param {Partial<Pick<import('../services.js').Services, 'auth' | 'debug' | 'lyrics' | 'playback' | 'queue' | 'resolver' | 'songDetails' | 'transfer'>>} services */
 export function createPrefetch({
     auth: authService,
     debug: debugService,
@@ -215,9 +217,7 @@ export function createPrefetch({
     }
 
     function createStalePreloadError() {
-        const error = new Error('stale preload');
-        error.stale = true;
-        return error;
+        return Object.assign(new Error('stale preload'), { stale: true });
     }
 
     function takeNextPreloadedRawData(index, track, songId = 0, level = '') {
@@ -253,6 +253,10 @@ export function createPrefetch({
         return takeNextPreloadedRawData(index, track)?.ab || null;
     }
 
+    /**
+     * @param {number} songId
+     * @param {{signal?: AbortSignal, preferStream?: boolean}} options
+     */
     async function takeNeteasePreload(songId, { signal, preferStream = false } = {}) {
         const token = task.token;
         const queueRef = queueService.playlist;
@@ -338,6 +342,7 @@ export function createPrefetch({
     }
 
     function prewarmNextNeteaseSongUrl() {
+        let controller;
         try {
             if (!queueService.playlist || queueService.playlist.length === 0 || queueService.curIdx < 0 || queueService.playMode === 2 || playbackService.getActiveCustomLoop()) return;
             const queueRef = queueService.playlist;
@@ -361,7 +366,7 @@ export function createPrefetch({
             }
 
             const token = ++task.token;
-            const controller = new AbortController();
+            controller = new AbortController();
             const cookieSnapshot = authService.neteaseCookie;
             const levelSnapshot = authService.neteaseQuality;
             const generationSnapshot = authService.authGeneration;
@@ -415,7 +420,16 @@ export function createPrefetch({
                 if (isNextPreloadSnapshotCurrent(token, queueRef, nextIdx, nextTrack, songId, levelSnapshot, generationSnapshot)
                     && task.status === 'url-loading') task.status = 'failed';
             });
-        } catch (_) {}
+        } catch (error) {
+            // Setup can throw before the promise's finally handler exists.
+            if (controller && task.urlController === controller) {
+                task.urlController = null;
+                task.urlWork = null;
+                task.status = 'failed';
+                controller.abort();
+            }
+            if (error?.name !== 'AbortError' && !error?.stale) debugService.log('下一首链接预热任务创建失败', 'warn');
+        }
     }
 
     async function fetchNeteaseAudioForPrefetch(snapshot, controller) {
@@ -570,9 +584,7 @@ export function createPrefetch({
             }
 
             const token = reuseUrlPrewarm ? task.token : ++task.token;
-            const controller = nextTrack.file
-                ? { aborted: false, abort() { this.aborted = true; } }
-                : new AbortController();
+            const controller = new AbortController();
             const levelSnapshot = nextTrack.file ? '' : authService.neteaseQuality;
             const generationSnapshot = nextTrack.file ? -1 : authService.authGeneration;
             const prewarmPromiseSnapshot = reuseUrlPrewarm ? task.urlWork : null;
@@ -620,13 +632,13 @@ export function createPrefetch({
             const work = nextTrack.file
                 ? (async () => {
                     const result = await readLocalAudioForPrefetch(nextTrack.file);
-                    if (controller.aborted || !isNextPreloadSnapshotCurrent(token, queueRef, nextIdx, nextTrack, 0, '', -1)) throw createStalePreloadError();
+                    if (controller.signal.aborted || !isNextPreloadSnapshotCurrent(token, queueRef, nextIdx, nextTrack, 0, '', -1)) throw createStalePreloadError();
                     return result;
                 })()
                 : fetchNeteaseAudioForPrefetch(snapshot, controller);
             task.audioWork = work;
             work.then(result => {
-                if (!result || controller.aborted || !isNextPreloadSnapshotCurrent(token, queueRef, nextIdx, nextTrack, songId, levelSnapshot, generationSnapshot)) return;
+                if (!result || controller.signal.aborted || !isNextPreloadSnapshotCurrent(token, queueRef, nextIdx, nextTrack, songId, levelSnapshot, generationSnapshot)) return;
                 task.meta = {
                     audioUrl: result.audioUrl || '',
                     audioInfo: result.audioInfo || null,

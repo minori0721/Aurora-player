@@ -135,7 +135,8 @@ label.advanced-setting { cursor: pointer; }
         max-height: max(150px, calc(50vh + min(40vh, 285px) - 198px));
         overscroll-behavior: contain;
     }
-    #analyze-panel { right: 394px; }
+    #analyze-panel:has(~ #loop-panel.show) { right: 394px; }
+    :is(#loop-panel, #analyze-panel) .panel-close { display: block; width: 36px; height: 36px; top: 10px; right: -8px; }
     :is(#loop-panel, #analyze-panel) :is(.bottom-sheet-body, .bottom-sheet-header) > * { flex-shrink: 0; }
     .track-header { transform: translateY(calc(-1 * var(--track-header-lift, 0px))); }
     .controls-row { max-width: var(--controls-width); gap: clamp(4px, calc((100% - 370px) / 6), 25px); }

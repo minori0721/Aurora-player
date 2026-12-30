@@ -36,6 +36,7 @@ function prefetchFixture(size = 1024, lyrics) {
     const queue = { playlist: [{ name: 'current' }, { netease: true, songId: 2, name: 'next', songData: { id: 2, size } }], curIdx: 0, playMode: 0,
         getNextPlaylistIndex: () => 1, indexOfTrack(track) { return this.playlist.indexOf(track); } };
     const calls = { urls: 0, bodies: 0, invalidations: 0 };
+    const logs = [];
     const resolved = { audioInfo: { url: 'https://cdn.test/a', size }, audioUrl: 'https://cdn.test/a', candidates: ['https://cdn.test/a'] };
     const resolver = {
         getNeteaseMatchStrategy: () => 'balanced',
@@ -48,8 +49,8 @@ function prefetchFixture(size = 1024, lyrics) {
     };
     const playback = { getActiveCustomLoop: () => null, playbackState: { isPlaying: true } };
     const prefetch = createPrefetch({ auth, queue, resolver, playback, lyrics: lyrics || { prefetchLyricById() {}, cancelLyricPrefetch() {} },
-        songDetails: { cancelPrefetch() {}, reset() {}, refresh() {} }, transfer: transfers, debug: { log() {} } });
-    return { prefetch, auth, queue, calls, resolver, transfers, resolved, playback };
+        songDetails: { cancelPrefetch() {}, reset() {}, refresh() {} }, transfer: transfers, debug: { log(message) { logs.push(message); } } });
+    return { prefetch, auth, queue, calls, resolver, transfers, resolved, playback, logs };
 }
 
 function backgroundFixture(t, size) {
@@ -230,6 +231,40 @@ test('local files and loop modes never launch next-song lyric prefetch', async (
         await f.prefetch.prefetchNextSong(1);
     }
     assert.deepEqual(ids, []);
+});
+
+test('synchronous URL setup failure releases the target for a later prewarm without retrying by itself', async () => {
+    const f = prefetchFixture();
+    const resolve = f.resolver.resolveNeteaseAudioUrlWithTimeout;
+    f.resolver.resolveNeteaseAudioUrlWithTimeout = () => { throw new Error('private value'); };
+    f.prefetch.prewarmNextNeteaseSongUrl();
+    await tick();
+    assert.equal(f.prefetch.nextPreloadStatus, 'failed');
+    assert.equal(f.logs.length, 1);
+    assert.doesNotMatch(f.logs[0], /private value/);
+    f.resolver.resolveNeteaseAudioUrlWithTimeout = resolve;
+    f.prefetch.prewarmNextNeteaseSongUrl();
+    f.prefetch.prewarmNextNeteaseSongUrl();
+    await tick();
+    assert.equal(f.prefetch.nextPreloadStatus, 'url-ready');
+    assert.equal(f.calls.urls, 1);
+    assert.equal(f.calls.bodies, 0);
+});
+
+test('a cancelled prewarm throwing synchronously cannot mark a replacement as failed', async () => {
+    const f = prefetchFixture();
+    const resolve = f.resolver.resolveNeteaseAudioUrlWithTimeout;
+    f.resolver.resolveNeteaseAudioUrlWithTimeout = () => {
+        f.prefetch.cancelNextPreload({ silent: true });
+        f.resolver.resolveNeteaseAudioUrlWithTimeout = resolve;
+        f.prefetch.prewarmNextNeteaseSongUrl();
+        throw new DOMException('cancelled', 'AbortError');
+    };
+    f.prefetch.prewarmNextNeteaseSongUrl();
+    assert.equal(f.prefetch.nextPreloadStatus, 'url-loading');
+    assert.equal(f.logs.length, 0);
+    await tick();
+    assert.equal(f.prefetch.nextPreloadStatus, 'url-ready');
 });
 
 test('playback promotes and takes a pending URL without starting a second resolution or a body', async () => {

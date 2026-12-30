@@ -387,6 +387,8 @@ test('guest buttons open the existing login only on click and never resume a mut
     f.auth.neteaseUser = null; f.auth.neteaseCookie = '';
     f.actions.initialize(); f.actions.setCurrentTrack(track(1)); await settle();
     assert.equal(f.nodes['track-like'].disabled, false); assert.equal(logins, 0);
+    assert.equal(f.nodes['track-like'].getAttribute('aria-label'), '登录后喜欢');
+    assert.equal(f.nodes['track-collect'].getAttribute('aria-label'), '登录后加入歌单');
     f.click(f.nodes['track-like']); f.click(menu.querySelector('[data-song-collect]'));
     assert.equal(logins, 2); assert.equal(f.calls.length, 0);
     assert.equal(f.message(), ''); assert.equal(f.nodes['song-action-message'].hidden, true);

@@ -12,15 +12,14 @@
 .sync-option .settings-switch { margin-left: auto; }
 .sync-dependent { padding-left: 18px; }
 .sync-dependent:has(input:disabled) label { opacity: .5; cursor: default; }
-.sync-help { font-size: .8rem; line-height: 1.6; margin: 0 0 6px; color: var(--text-main); }
-.sync-info, .sync-notice button {
+.panel-info, .sync-notice button {
     display: inline-flex; align-items: center; justify-content: center;
     height: 36px; width: 36px; padding: 0; border: 0; border-radius: 50%;
     cursor: pointer; color: inherit; background: transparent; font: inherit;
     transition: background var(--motion-feedback) ease;
 }
-.sync-info { color: var(--text-sub); }
-.sync-info[aria-expanded="true"], .sync-info:hover, .sync-notice button:hover { background: rgba(44,62,80,.08); }
+.panel-info { color: var(--text-sub); }
+.panel-info[aria-expanded="true"], .sync-notice button:hover { background: rgba(44,62,80,.08); color: var(--text-main); }
 .sync-notice {
     position: fixed; bottom: 44px; left: 50%; transform: translateX(-50%); z-index: 4;
     display: flex; align-items: center; gap: 4px; width: max-content; max-width: calc(100vw - 24px);
@@ -53,7 +52,7 @@
     .sync-notice { position: absolute; bottom: calc(100% + 24px); }
 }
 @media (max-width: 900px) {
-    .sync-info, .sync-notice button { width: 44px; height: 44px; }
+    .panel-info, .sync-notice button { width: 44px; height: 44px; }
     .sync-notice { padding: 2px 3px 2px 14px; gap: 0; border-radius: 26px; }
 }
 @media (max-width: 900px) and (orientation: landscape) {
@@ -64,7 +63,7 @@
     background: rgba(255,255,255,.48); color: inherit; font: inherit; font-variant-numeric: tabular-nums;
     width: 76px; min-height: 34px; border-radius: 8px; border: 1px solid var(--border); text-align: center; box-sizing: border-box;
 }
-#sync-panel .glass-btn { justify-content: center; min-height: 34px; font-size: .875rem; }
+#sync-panel .glass-btn { justify-content: center; min-height: 36px; font-size: .875rem; }
 #sync-track label { display: inline-flex; align-items: center; gap: 4px; }
 #sync-panel :disabled { cursor: default; opacity: .55; }
 #sync-panel fieldset:disabled :disabled { opacity: 1; }
@@ -100,6 +99,7 @@
     .settings-pages button { min-height: 44px; }
     .storage-cache { margin: 6px 0; padding: 2px 0; }
     #storage-settings .panel-row { padding: 0; }
+    .storage-cache .panel-row + .panel-row { margin-top: 8px; }
     #sync-panel .glass-btn { min-height: 44px; padding: 0 10px; }
     #sync-panel input[type="number"] { font-size: 16px; width: 68px; }
 }
