@@ -92,7 +92,7 @@ export function createTransfer({} = {}) {
                 clearTimeout(timer);
                 timer = setTimeout(check, idleMs);
             },
-            progress() { lastProgress = now(); },
+            progress() { lastProgress = now(); options.onProgress?.(); },
             getError() { return timeoutError; },
             dispose() { dispose(); controller.signal.removeEventListener('abort', dispose); }
         };

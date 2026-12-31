@@ -53,6 +53,31 @@ function prefetchFixture(size = 1024, lyrics) {
     return { prefetch, auth, queue, calls, resolver, transfers, resolved, playback, logs };
 }
 
+test('stream warmup hands off the same verified resource without another lookup', async t => {
+    const f = prefetchFixture();
+    const previous = globalThis.document;
+    t.after(() => { globalThis.document = previous; });
+    const element = Object.assign(new EventTarget(), { setAttribute() {}, removeAttribute() {}, load() {}, pause() {} });
+    globalThis.document = { hidden: false, createElement: () => element };
+    Object.assign(f.playback, { playbackPreference: 'stream', canWarmNextStream: true });
+    const url = 'https://cdn.test/verified.mp3';
+    f.resolver.verifiedVersion = (id, original, level, stream) => {
+        assert.deepEqual([id, level, stream], [2, 'exhigh', true]);
+        return { audioInfo: { url }, candidates: [url], backup: original };
+    };
+    f.prefetch.prewarmNextNeteaseSongUrl();
+    await tick();
+    f.prefetch.onPlaybackProgress(4);
+    f.prefetch.onPlaybackProgress(3);
+    const taken = await f.prefetch.takeNeteasePreload(2, { preferStream: true });
+    t.after(() => taken?.media?.dispose());
+    assert.equal(taken.media.url, url);
+    assert.equal(taken.resolved.audioInfo.url, url);
+    assert.equal(taken.resolved.backup.audioInfo.url, f.resolved.audioInfo.url);
+    assert.equal(f.calls.urls, 1);
+    assert.equal(f.calls.bodies, 0);
+});
+
 function backgroundFixture(t, size) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const f = prefetchFixture(size);

@@ -32,7 +32,7 @@ beforeEach(() => {
     globalThis.localStorage = storage();
     Object.defineProperty(globalThis, 'navigator', { value: { mediaSession: {}, onLine: true }, configurable: true });
 });
-function fixture(t, mediaElement = new Media(), loadComplete) {
+function fixture(t, mediaElement = new Media(), loadComplete, options = {}) {
     const el = Object.fromEntries(['coverWrap', 'loadTip', 'playBtn', 'currTime', 'totalTime', 'bufferLine'].map(name => [name, new FakeElement()]));
     let nextCalls = 0, fullCalls = 0;
     const queue = withBaseQueue({ playlist: [{ name: 'one' }, { name: 'two' }], curIdx: 0, playMode: 0, handleNext() { nextCalls++; } });
@@ -49,12 +49,146 @@ function fixture(t, mediaElement = new Media(), loadComplete) {
     const token = player.beginPlaybackAction(), load = player.getPlaybackLoad(token);
     const media = createMediaTransport('https://audio.invalid/file.mp3', { element: mediaElement });
     t.after(() => player.beginPlaybackAction());
-    const ready = player.prepareStream(load, { media, loadComplete: () => {
+    const ready = player.prepareStream(load, { media, ...options, loadComplete: settings => {
         fullCalls++;
-        return loadComplete ? loadComplete() : Promise.resolve({ buffer: { duration: 120 } });
+        return loadComplete ? loadComplete(settings) : Promise.resolve({ buffer: { duration: 120 } });
     } });
     return { player, queue, loop, media, el, element: mediaElement, load, ready, get nextCalls() { return nextCalls; }, get fullCalls() { return fullCalls; } };
 }
+
+test('playback confirmation requires progress, not metadata, play() or a seek', async t => {
+    let n = 0;
+    const f = fixture(t, new Media(), null, { confirmed() { n++; } });
+    await f.ready;
+    f.player.finishPlaybackLoad(f.load);
+    await tick();
+    f.element.dispatchEvent({ type: 'seeking' });
+    f.element.currentTime = 42;
+    f.element.dispatchEvent({ type: 'seeked' });
+    f.element.dispatchEvent({ type: 'timeupdate' });
+    assert.equal(n, 0);
+    f.element.currentTime += 0.2;
+    f.element.dispatchEvent({ type: 'timeupdate' });
+    f.element.dispatchEvent({ type: 'timeupdate' });
+    assert.equal(n, 1);
+});
+
+test('a broken oversized stream is replaced once, before the first play, without exposing signed addresses', async t => {
+    const first = new Media(); first.manual = true;
+    const backup = createMediaTransport('backup', { element: new Media() });
+    let commits = 0;
+    const f = fixture(t, first, null, {
+        skipComplete(error) {
+            assert.equal(error.reason, 'DEMUXER_ERROR_COULD_NOT_OPEN');
+            assert.doesNotMatch(error.message, /secret/);
+            return 'oversize';
+        },
+        recoverStream: async () => ({ media: backup, commit() { commits++; } })
+    });
+    first.error = { code: 4, message: 'DEMUXER_ERROR_COULD_NOT_OPEN https://test.invalid/?secret' };
+    first.dispatchEvent({ type: 'error' });
+    await f.ready;
+    assert.equal(backup.element.plays, 0);
+    f.player.finishPlaybackLoad(f.load);
+    await tick();
+    assert.deepEqual([f.fullCalls, commits, backup.element.plays, f.media.disposed], [0, 1, 1, true]);
+    assert.equal(f.player.playbackState.status, 'playing');
+});
+
+for (const action of ['resume', 'pause', 'switch', 'loop']) {
+    test('mid-track stream replacement respects ' + action + ' while waiting for metadata', async t => {
+        const pending = Promise.withResolvers();
+        let commits = 0, requests = 0;
+        const f = fixture(t, new Media(), async () => { throw new Error('network'); }, {
+            recoverStream: () => { requests++; return pending.promise; }
+        });
+        await f.ready;
+        f.player.finishPlaybackLoad(f.load);
+        await tick();
+        f.element.currentTime = 37;
+        f.element.dispatchEvent({ type: 'error' });
+        f.element.dispatchEvent({ type: 'error' });
+        await tick();
+        if (action === 'pause') f.player.togglePlayback();
+        if (action === 'switch') f.player.beginPlaybackAction();
+        if (action === 'loop') f.loop.preparingLoop = true;
+        const backup = createMediaTransport('backup', { element: new Media() });
+        pending.resolve({ media: backup, commit() { commits++; } });
+        await tick();
+        assert.deepEqual([f.fullCalls, requests], [1, 1]);
+        const rejected = action === 'switch' || action === 'loop';
+        assert.equal(backup.disposed, rejected);
+        assert.equal(commits, rejected ? 0 : 1);
+        assert.equal(backup.element.plays, action === 'resume' ? 1 : 0);
+        if (!rejected) assert.equal(backup.element.currentTime, 37);
+        if (action === 'pause') assert.equal(f.player.playbackState.status, 'paused');
+    });
+}
+
+test('an early backup needs playable data, not just metadata', async t => {
+    const element = new Media();
+    element.readyState = 1;
+    const media = createMediaTransport('backup', { element, waitForCanPlay: true });
+    t.after(() => media.dispose());
+    let ready = false;
+    media.ready.then(() => { ready = true; });
+    await tick();
+    assert.equal(ready, false);
+    element.dispatchEvent({ type: 'canplay' });
+    await media.ready;
+    assert.equal(ready, true);
+});
+
+test('automatic fallback takes a prepared standby once without another lookup', async t => {
+    const backup = createMediaTransport('backup', { element: new Media() });
+    let commits = 0, lookups = 0, eligible;
+    const f = fixture(t, new Media(), async ({ canProbe }) => {
+        eligible = canProbe();
+        throw Object.assign(new Error('ready'), { standby: { media: backup, commit() { commits++; } } });
+    }, { recoverStream: () => { lookups++; } });
+    await f.ready;
+    f.player.finishPlaybackLoad(f.load);
+    await tick();
+    f.element.currentTime = 23;
+    f.element.dispatchEvent({ type: 'error' });
+    await tick();
+    assert.deepEqual([eligible, commits, lookups, backup.element.plays, backup.element.currentTime], [true, 1, 0, 1, 23]);
+});
+
+test('explicit PCM preparation never races a standby when a stream fails during it', async t => {
+    const pending = Promise.withResolvers();
+    let probe;
+    const f = fixture(t, new Media(), settings => { probe = settings.canProbe; return pending.promise; },
+        { recoverStream: () => assert.fail() });
+    await f.ready;
+    f.player.finishPlaybackLoad(f.load);
+    const loading = f.player.ensureCompleteAudio('SLI');
+    await tick();
+    f.element.dispatchEvent({ type: 'error' });
+    pending.resolve({ buffer: { duration: 120 } });
+    await loading;
+    await tick();
+    assert.equal(probe, undefined);
+    assert.equal(f.fullCalls, 1);
+});
+
+test('a second failed stream shares the first automatic full-file attempt', async t => {
+    const backup = createMediaTransport('backup', { element: new Media() });
+    let requests = 0;
+    const f = fixture(t, new Media(), async () => { throw new Error('network'); }, {
+        recoverStream: async () => ++requests === 1 ? { media: backup, commit() {} } : null
+    });
+    await f.ready;
+    f.player.finishPlaybackLoad(f.load);
+    await tick();
+    f.element.dispatchEvent({ type: 'error' });
+    await tick();
+    backup.element.dispatchEvent({ type: 'error' });
+    await tick();
+    assert.equal(f.fullCalls, 1);
+    assert.equal(requests, 2);
+    assert.equal(f.player.playbackState.status, 'error');
+});
 
 function setupLoop(f) {
     const el = Object.fromEntries(['loopStart','loopEnd','loopEnable','loopMsg','markerA','markerB'].map(k => [k,new FakeElement()]));

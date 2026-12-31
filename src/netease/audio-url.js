@@ -1,6 +1,7 @@
 import { cleanCookie, hashCacheScope, toHttps } from '../shared/text.js';
 import { inferAudioTypeFromUrl } from '../audio/quality.js';
 import { MATCH_SOURCE_ORDERS } from './match-sources.js';
+import { actualLevel, audioDigest, cloudChoiceScore, cloudEvidence, createResourceHistory, isCloudAudio, sameAudio } from '../audio/resource.js';
 
 const MATCH_REASONS = new Map([
     ['no_match', 'empty'], ['timeout', 'source-timeout'], ['rate_limited', 'source-limit'],
@@ -39,6 +40,7 @@ export function createResolver({
 
     function isNeteaseTrialOnly(info) {
         if (!info) return false;
+        if (isLikelyTrialAudioUrl(info.url)) return true;
         const trialInfo = info.freeTrialInfo;
         if (trialInfo != null && trialInfo !== '' && trialInfo !== 'null') return true;
         if (info.freeTrialPrivilege?.resConsumable === true) return true;
@@ -51,6 +53,74 @@ export function createResolver({
     const NETEASE_RESOLVED_AUDIO_CACHE_MAX_ENTRIES = 200;
 
     const neteaseResolvedAudioCache = new Map();
+    const history = createResourceHistory();
+    const observations = (songId, create) => history.get(getNeteaseResolvedAudioCacheKey(songId, 'standard'), create);
+
+    function rememberCloudFile(songId, info) {
+        const digest = audioDigest(info);
+        if (digest) observations(songId, true).cloudDigest = digest;
+    }
+
+    function origin(songId, info, song, duplicate) {
+        const known = info?.md5 && observations(songId)?.cloudDigest;
+        const result = cloudEvidence(info, song, known, duplicate);
+        if (result === 'confirmed' && !known) rememberCloudFile(songId, info);
+        return result;
+    }
+
+    // Keep the preferred URL cache independent of playback failures. A replacement
+    // is eligible for replay only after progress, never just loadedmetadata.
+    function playbackHistory(songId, level, streaming) {
+        const scope = getNeteaseResolvedAudioCacheKey(songId, 'standard');
+        const generation = cacheGeneration;
+        const mode = streaming ? 'stream:' : 'complete:';
+        const key = mode + level;
+        const current = () => generation === cacheGeneration && scope === getNeteaseResolvedAudioCacheKey(songId, 'standard');
+        let failure;
+        return {
+            replay(original) {
+                const prior = history.get(scope)?.[key];
+                if (!prior || !current() || Date.now() - prior.at >= 30000
+                    || !sameAudio(prior.original, original.audioInfo)) return null;
+                return prior.working;
+            },
+            failed(original) {
+                if (!current()) return;
+                const verified = history.get(scope)?.[mode];
+                verified?.forEach((entry, quality) => {
+                    if (sameAudio(entry.audioInfo, original.audioInfo)) verified.delete(quality);
+                });
+                failure = { at: Date.now(), original: failure?.original || original.audioInfo };
+                history.get(scope, true)[key] = failure;
+            },
+            confirmed(replacement, duration, measured) {
+                if (!current()) return;
+                const { audioInfo, candidates, usedMatch, matchSource, guest, versionLevel, verifiedUntil } = replacement;
+                const version = { audioInfo, candidates, usedMatch, matchSource, guest, versionLevel, verifiedUntil };
+                if (failure && history.get(scope)?.[key] === failure && !sameAudio(failure.original, audioInfo)) {
+                    failure.working = version;
+                }
+                if (!authService.neteaseCookie || !audioInfo?.url || Number(audioInfo.id) !== Number(songId)
+                    || !candidates?.length || isNeteaseTrialOnly(audioInfo) || audioInfo.code != null && Number(audioInfo.code) !== 200
+                    || origin(songId, audioInfo) === 'confirmed' || !(duration > 35 && Number.isFinite(duration))
+                    || audioInfo.time && !(Math.abs(duration * 1000 - audioInfo.time) <= 2000)) return;
+                // Match responses alone carry no trustworthy bitrate or recording length.
+                if (usedMatch && !(measured?.mode === 'CBR' && measured.bitrateKbps
+                    || measured?.bitsPerSample && measured.sampleRate)) return;
+                const info = { ...audioInfo, time: Math.round(duration * 1000) };
+                if (measured?.bitrateKbps) info.br = measured.bitrateKbps * 1000;
+                if (measured?.mode) info.mode = measured.mode;
+                if (measured?.sampleRate) info.sr = measured.sampleRate;
+                if (measured?.bitsPerSample) info.bitsPerSample = measured.bitsPerSample;
+                if (measured?.size) info.size = measured.size;
+                const quality = actualLevel(info);
+                if (!quality) return;
+                const verified = history.get(scope, true)[mode] ??= new Map();
+                verified.set(quality, { ...version, audioInfo: info, candidates: [...candidates],
+                    verifiedUntil: verifiedUntil ?? Date.now() + 30000 });
+            }
+        };
+    }
     const matchFailures = new Map();
     let matchThrottle = null;
     let gatewayCooldown = null;
@@ -69,6 +139,7 @@ export function createResolver({
 
     function clearNeteaseResolvedAudioCache({ entitlementsChanged = false } = {}) {
         cacheGeneration++;
+        history.clear();
         if (entitlementsChanged) entitlementRevision = Math.max(Date.now(), entitlementRevision + 1);
         neteaseResolvedAudioCache.clear();
         matchFailures.clear();
@@ -102,6 +173,7 @@ export function createResolver({
     }
 
     async function invalidateNeteaseResolvedAudioCache(songId, level = authService.neteaseQuality, cookie = authService.neteaseCookie) {
+        delete history.get(getNeteaseResolvedAudioCacheKey(songId, 'standard', cookie))?.standard;
         neteaseResolvedAudioCache.delete(getNeteaseResolvedAudioCacheKey(songId, level, cookie));
         const urls = [getOfficialAudioApiUrl(songId, level)];
         const sources = getNeteaseMatchSources(getNeteaseMatchStrategy(level));
@@ -296,8 +368,111 @@ export function createResolver({
             trialOnly, needsUnblock: true, usedMatch: true, matchSource: source, skippedTrial, error: null };
     }
 
+    // Target a single alternative per step. Do not recursively enter the normal
+    // resolver: that could replay its 10-minute entry or start another cascade.
+    async function alternativeAudio(songId, original, level, step, signal) {
+        const options = { signal, useQueue: true };
+        if (step === 0 && original.backup) return original.backup;
+        const firstMatch = !original.backup && (original.usedMatch || original.guestChecked
+            || level === 'standard' && origin(songId, original.audioInfo) !== 'confirmed');
+        if (step === 0 && !firstMatch) {
+            const cloud = origin(songId, original.audioInfo) === 'confirmed';
+            const lower = { hires: 'lossless', lossless: 'exhigh', exhigh: 'standard', higher: 'standard' };
+            const target = cloud ? level : lower[level];
+            if (!target) return null;
+            const info = await readVersion(songId, target, options, cloud);
+            if (!info || sameAudio(original.audioInfo, info)) return null;
+            return versionResult(info, target, cloud);
+        }
+        const choices = getNeteaseMatchSources(getNeteaseMatchStrategy(level))
+            .filter(source => source && source !== original.matchSource);
+        const source = choices[firstMatch ? step : 0];
+        if (!source) return null;
+        const match = await fetchNeteaseMatchAudio(songId, options, 30000, [source], level);
+        if (match.audioUrl) return matchedAudio(songId, match, false);
+        const failure = match.error?.failures?.at(-1);
+        if (failure && !['empty', 'trial'].includes(failure.kind)) {
+            throw Object.assign(match.error, {
+                status: failure.kind === 'rate-limit' ? 429 : failure.status,
+                timeout: failure.kind === 'timeout'
+            });
+        }
+        return null;
+    }
+
+    function versionResult(info, level, guest) {
+        return { audioInfo: info, audioUrl: toHttps(info.url), candidates: getAudioUrlCandidates(info), versionLevel: level, guest };
+    }
+
+    async function refreshVersion(songId, original, signal) {
+        const { versionLevel, guest, audioInfo } = original;
+        const info = await readVersion(songId, versionLevel, { signal, useQueue: true, cacheScope: 'none' }, guest);
+        if (!info || audioInfo.md5 && !sameAudio(audioInfo, info)
+            || audioInfo.time && info.time && Math.abs(info.time - audioInfo.time) > 2000) {
+            throw new Error('原音频版本已失效，请重新播放');
+        }
+        return versionResult(info, versionLevel, guest);
+    }
+
+    async function readVersion(songId, level, options, guest, download = false) {
+        const url = download ? apiService.buildApiUrl(`/song/download/url/v1?id=${songId}&level=${level}`) : getOfficialAudioApiUrl(songId, level);
+        // A non-identifying device preference selects the guest path even if
+        // the server has a default account set. accountReadOptions omits browser credentials.
+        const generation = authService.authGeneration;
+        const json = await cacheService.cachedFetchJson(url, { ...options,
+            accountCookie: guest ? 'os=pc' : cleanCookie(authService.neteaseCookie) }, 30000);
+        if (Number(json?.code) === 429) throw Object.assign(new Error('请求过于频繁'), { status: 429 });
+        const info = download ? json?.data : json?.data?.[0];
+        if (generation !== authService.authGeneration || options.signal?.aborted
+            || json?.code !== 200 || Number(info?.id) !== Number(songId) || !info.url
+            || info.code != null && Number(info.code) !== 200 || isNeteaseTrialOnly(info)
+            || guest && (origin(songId, info) === 'confirmed' || Number(info.time) > 0 && Number(info.time) <= 35000)) return null;
+        return info;
+    }
+
+    function verifiedVersion(songId, original, level, streaming, exactOnly = false) {
+        if (!authService.neteaseCookie || !original.audioInfo || origin(songId, original.audioInfo) !== 'confirmed') return null;
+        const versions = observations(songId)?.[streaming ? 'stream:' : 'complete:'];
+        let best = null, score = 0;
+        versions?.forEach(version => {
+            if (version.verifiedUntil <= Date.now() || origin(songId, version.audioInfo) === 'confirmed') return;
+            const value = cloudChoiceScore(original.audioInfo, level, version.audioInfo);
+            if (value > score && (!exactOnly || actualLevel(version.audioInfo) === level)) {
+                best = version;
+                score = value;
+            }
+        });
+        return best && { ...best, candidates: [...best.candidates], audioUrl: best.candidates[0], backup: original };
+    }
+
+    async function preferRequestedLevel(songId, original, level, signal, streaming = true) {
+        const current = original.audioInfo;
+        if (!authService.neteaseCookie || origin(songId, current) !== 'confirmed' || globalThis.navigator?.onLine === false) return original;
+        const actual = actualLevel(current);
+        if (!actual || actual === level) return original;
+        signal.throwIfAborted();
+        const cached = verifiedVersion(songId, original, level, streaming, true);
+        if (cached) return cached;
+        const generation = cacheGeneration;
+        const scope = getNeteaseResolvedAudioCacheKey(songId, level);
+        let info;
+        try {
+            info = await transferService.withRequestTimeout(signal, 1800, '曲库版本查询超时',
+                child => readVersion(songId, level, { signal: child, useQueue: true }, true));
+        } catch (error) {
+            if (signal.aborted) throw error;
+        }
+        if (generation !== cacheGeneration || scope !== getNeteaseResolvedAudioCacheKey(songId, level)) return original;
+        const score = info ? cloudChoiceScore(current, level, info) : 0;
+        if (!score || actualLevel(info) !== level) {
+            const fallback = verifiedVersion(songId, original, level, streaming);
+            if (fallback && cloudChoiceScore(current, level, fallback.audioInfo) >= score) return fallback;
+        }
+        return score ? { ...versionResult(info, level, true), backup: original } : { ...original, guestChecked: true };
+    }
+
     async function resolveNeteaseAudioUrl(songId, cookie = '', level = authService.neteaseQuality, options = {}, ttl = 30_000, strategy = getNeteaseMatchStrategy(level), onFallback) {
-        const cacheKey = getNeteaseResolvedAudioCacheKey(songId, level);
+        const cacheKey = getNeteaseResolvedAudioCacheKey(songId, level, cookie);
         const generation = cacheGeneration;
         const now = Date.now();
         const cached = neteaseResolvedAudioCache.get(cacheKey);
@@ -359,6 +534,11 @@ export function createResolver({
         }
     }
 
+    function rememberStandardDownload(songId, info) {
+        if (isCloudAudio(info)) rememberCloudFile(songId, info);
+        observations(songId, true).standard = { md5: audioDigest(info), url: info.url, ts: Date.now() };
+    }
+
     // One optional lookup. Never run the playback resolver's full fallback chain.
     async function lyricSampleSource(songId, resolved, signal) {
         const info = resolved.audioInfo, url = resolved.candidates[0];
@@ -371,13 +551,24 @@ export function createResolver({
             const match = await fetchNeteaseMatchAudio(songId, options, 30000, [source], 'standard');
             return match.audioUrl ? { url: match.audioUrl, verify: true } : null;
         }
-        if (mp3 && info?.br > 0 && info.br < 129000) return { url };
+        // The cloud selection already checked the catalog. Reuse the playing MP3.
+        if (mp3 && (info?.br > 0 && info.br < 129000
+            || resolved.backup && origin(songId, resolved.backup.audioInfo) === 'confirmed')) return { url };
+        const key = getNeteaseResolvedAudioCacheKey(songId, 'standard');
+        const previous = neteaseResolvedAudioCache.get(key);
+        const download = history.get(key)?.standard;
+        if (!mp3) {
+            if (previous && Date.now() - previous.ts < NETEASE_RESOLVED_AUDIO_CACHE_TTL
+                && sameAudio(previous.value.audioInfo, info)) return null;
+            if (download && Date.now() - download.ts < 30000 && sameAudio(download, info)) return null;
+            if (resolved.guestChecked && authService.neteaseQuality === 'standard' && origin(songId, info) === 'confirmed') return null;
+        }
         try {
             const json = await cacheService.cachedFetchJson(getOfficialAudioApiUrl(songId, 'standard'),
                 { ...options, accountCookie: cleanCookie(authService.neteaseCookie) }, 30000);
             const sample = json?.data?.[0];
             if (json?.code === 200 && Number(sample?.id) === Number(songId) && sample.url
-                && !isNeteaseTrialOnly(sample) && !isLikelyTrialAudioUrl(sample.url)
+                && !isNeteaseTrialOnly(sample)
                 && inferAudioTypeFromUrl(sample.url, sample.type) === 'mp3') return { url: toHttps(sample.url) };
         } catch (error) {
             if (signal.aborted || !mp3) throw error;
@@ -386,6 +577,15 @@ export function createResolver({
     }
 
     return {
+        playbackHistory,
+        origin,
+        rememberCloudFile,
+        alternativeAudio,
+        refreshVersion,
+        rememberStandardDownload,
+        verifiedVersion,
+        preferRequestedLevel,
+        guestDownload: (songId, level, options) => readVersion(songId, level, options, true, true),
         lyricSampleSource,
         isNeteaseTrialOnly,
         getNeteaseMatchStrategy,

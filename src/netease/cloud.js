@@ -1,6 +1,7 @@
 import { createAccountRequest, normalizeApiBody } from './account-request.js';
 import { createCloudPreparation } from './cloud-preparation.js';
 import { coverImageUrl } from '../shared/cover-url.js';
+import { audioDigest } from '../audio/resource.js';
 
 const RETAIN_MS = 5 * 60_000;
 const TERMINAL = new Set(['done', 'cancelled']);
@@ -172,6 +173,9 @@ export function createCloud({ api, auth, debug, resolver, playback, cloudWorkerS
             throw Object.assign(new Error('云盘返回的文件大小不匹配，请先检查云盘中的歌曲'), { uncertain: true });
         }
         task.cloudId = Number(found.songId); task.phase = 'done';
+        if (auth.isAuthSnapshotCurrent(task.account) && Number(found.simpleSong?.id) === task.song.id && found.md5) {
+            resolver?.rememberCloudFile?.(task.song.id, found);
+        }
         task.controller = new AbortController();
         release(task); task.registration = null; update(task, 'done', task.note || '');
     }
@@ -191,7 +195,11 @@ export function createCloud({ api, auth, debug, resolver, playback, cloudWorkerS
                 guard(task); return;
             } catch (error) {
                 guard(task);
-                if (task.refreshed || ![401, 403, 404, 410].includes(Number(error.status))) throw error;
+                if (![401, 403, 404, 410].includes(Number(error.status))) throw error;
+                if (task.guest || task.refreshed) {
+                    task.expiredUrl = true;
+                    throw new Error(task.guest ? '曲库版本地址已失效，请重新检测' : '音源地址已失效，请重新检测');
+                }
                 task.refreshed = true;
                 if (task.source) {
                     const result = await resolver.fetchNeteaseMatchAudio(task.song.id,
@@ -326,13 +334,34 @@ export function createCloud({ api, auth, debug, resolver, playback, cloudWorkerS
     }
     async function start(input) {
         if (!auth.neteaseUser || !auth.neteaseCookie) { auth.showLogin(); return null; }
-        const song = musicCloudSong(input);
-        const key = `${auth.authGeneration}|${song.id}|${input.level}|${input.source || ''}`;
-        if (tasks.some(task => task.key === key && !TERMINAL.has(task.status))) return null;
-        if (tasks.filter(task => !TERMINAL.has(task.status)).length >= 10) throw new Error('待处理任务已满，请先完成当前任务');
         if (!input.audioInfo?.url) throw new Error('请先检测可用音源');
+        const song = musicCloudSong(input);
+        const key = `${auth.authGeneration}|${song.id}`;
+        const digest = audioDigest(input.audioInfo);
+        const existing = tasks.find(task => {
+            if (task.key !== key || TERMINAL.has(task.status)) return false;
+            const previous = audioDigest(task.audio);
+            if (digest && previous) return digest === previous;
+            return task.audio.url === input.audioInfo.url || task.level === input.level
+                && task.source === (input.source || '') && task.guest === !!input.guest;
+        });
+        if (existing) {
+            // Never restart an import, upload or uncertain registration on a duplicate click.
+            if (existing.status !== 'error' || existing.phase !== 'file' || !existing.expiredUrl
+                || existing.registration || existing.raw || existing.prepared || existing.audio.url === input.audioInfo.url) return null;
+            existing.audio = { ...input.audioInfo };
+            existing.level = input.level;
+            existing.source = input.source || '';
+            existing.guest = !!input.guest;
+            existing.expiredUrl = existing.refreshed = false;
+            existing.controller = new AbortController();
+            update(existing, 'queued', '');
+            pump();
+            return existing.id;
+        }
+        if (tasks.filter(task => !TERMINAL.has(task.status)).length >= 10) throw new Error('待处理任务已满，请先完成当前任务');
         const task = { id: ++sequence, key, song, audio: { ...input.audioInfo }, level: input.level, source: input.source || '',
-            account: auth.captureAuthSnapshot(), controller: new AbortController(),
+            guest: !!input.guest, account: auth.captureAuthSnapshot(), controller: new AbortController(),
             status: 'queued', phase: canImportCloudAudio(input.audioInfo, input.source) ? 'import' : 'file',
             progress: null, lastProgressAt: -Infinity, message: '', raw: null, prepared: null, token: null, cloudId: 0 };
         tasks.push(task);

@@ -87,8 +87,10 @@ export function createPrefetch({
             || queueService.playMode === 2 || playbackService.getActiveCustomLoop() || task.kind !== 'netease-url'
             || task.status !== 'url-ready' || !task.meta?.candidates?.length
             || !isNextPreloadCompatible()) return;
-        const media = createMediaTransport(task.meta.candidates[0]);
-        const warm = { media, token: task.token, taken: false };
+        // Only reuse proven choices here. Do not start a lookup for a speculative next track.
+        const resolved = resolverService.verifiedVersion?.(task.songId, task.meta, task.level, true) || task.meta;
+        const media = createMediaTransport(resolved.candidates[0]);
+        const warm = { media, resolved, token: task.token, taken: false };
         task.warm = warm;
         media.observe({ error() { if (!warm.taken) media.dispose(); } });
         media.ready.catch(() => { if (!warm.taken) media.dispose(); });
@@ -98,7 +100,7 @@ export function createPrefetch({
         const warm = task.warm;
         if (!warm || warm.media.disposed || warm.token !== task.token || task.songId !== Number(songId)
             || !isNextPreloadCompatible()) return null;
-        const resolved = { ...task.meta, candidates: [...task.meta.candidates] };
+        const resolved = { ...warm.resolved, candidates: [...warm.resolved.candidates] };
         warm.taken = true;
         task.warm = null;
         cancelNextPreload({ resetAttempted: false, silent: true, resetDetails: false });

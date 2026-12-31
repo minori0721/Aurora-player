@@ -14,6 +14,8 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/audio/playback.js` | 统一播放状态、双引擎切换、完整准备、加载令牌与播放控制 |
 | `src/audio/media.js` | 原生流式播放、缓冲查询、无进展检测和实例释放 |
 | `src/audio/local.js`、`online.js` | 本地/在线音频加载，复用统一播放核心 |
+| `src/audio/resource.js` | 文件指纹、云盘来源证据、实际音质、选档规则和短期资源记录 |
+| `src/audio/recovery.js` | 自动回退下载与备用流交接、候选去重、共享等待预算和有限复查 |
 | `src/audio/prefetch.js`、`transfer.js` | 下一首任务、大小预算、超时和音频传输 |
 | `src/audio/loop.js`、`quality.js`、`mp3.js`、`metadata.js` | 循环设定、音频格式信息、MP3 文件头解析和标签应用 |
 | `src/playlist/` | 原列表与临时点播计划、播放队列、目录导入、伴随文件配对、列表显示与视口封面调度 |

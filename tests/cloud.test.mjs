@@ -44,6 +44,15 @@ function fixture(t, { handle, prepare, fetcher, upload, playback, loggedIn = tru
         state: () => cloud.getSnapshot()[0] };
 }
 
+test('expired guest file never silently refreshes into a different signed-in cloud version', async t => {
+    const f = fixture(t, { fetcher: async () => new Response(null, { status: 403 }) });
+    await f.start({ guest: true, audioInfo: { ...audio, md5: '' } });
+    await until(() => f.state().status === 'error');
+    assert.match(f.state().message, /曲库版本地址已失效/);
+    assert.equal(f.counts.upload, 0);
+    assert.equal(f.calls.length, 0);
+});
+
 test('cloud metadata uses structured song fields, not display-name splitting', () => {
     assert.deepEqual(musicCloudSong({ songData: { ...song, name: 'A - B' } }), { id: 11, song: 'A - B', artist: 'Artist', album: 'Album', cover: '' });
     assert.throws(() => musicCloudSong({ id: -1 }), /ID/);
@@ -112,6 +121,8 @@ test('uncertain import retry checks results without repeating the write', async 
         if (path === '/cloud/import') throw Object.assign(new Error('请求超时'), { uncertain: true });
     } });
     await f.start(); await until(() => f.state().status === 'error');
+    assert.equal(await f.start({ audioInfo: { ...audio, url: audio.url + '?renewed' } }), null);
+    assert.equal(f.state().phase, 'verify-import');
     f.cloud.retry(f.state().id); await until(() => f.state().status === 'done');
     assert.deepEqual(f.calls.map(call => call.path), ['/cloud/import', '/user/cloud']);
 });
@@ -179,11 +190,54 @@ test('failed cover can be skipped without fetching the audio a second time', asy
     assert.equal(f.counts.files, 2, 'one audio GET and one failed cover GET');
     assert.equal(f.counts.upload, 1);
 });
+test('rechecking a guest URL requeues the same expired download without repeating import', async t => {
+    const urls = [];
+    const f = fixture(t, {
+        handle(path) {
+            if (path === '/cloud/import') throw Object.assign(Error('need upload'), { status: 404 });
+        },
+        fetcher(url) {
+            urls.push(url);
+            return url === audio.url ? new Response(null, { status: 403 }) : new Response(new Uint8Array(8));
+        }
+    });
+    const id = await f.start({ guest: true });
+    await until(() => f.state().status === 'error');
+    assert.equal(await f.start({ guest: true }), null);
+    const fresh = { ...audio, url: 'https://cdn.test/renewed.mp3' };
+    assert.equal(await f.start({ guest: true, audioInfo: fresh }), id);
+    await until(() => f.state().status === 'done');
+    assert.deepEqual(urls, [audio.url, fresh.url]);
+    assert.equal(f.cloud.getSnapshot().length, 1);
+    assert.equal(f.calls.filter(call => call.path === '/cloud/import').length, 1);
+    assert.equal(f.counts.upload, 1);
+});
+
+test('rotating links without a digest do not queue the same source and tier twice', async t => {
+    const file = Promise.withResolvers();
+    const f = fixture(t, { fetcher: () => file.promise });
+    const match = { source: 'test', audioInfo: { ...audio, md5: '' } };
+    await f.start(match);
+    await until(() => f.state().status === 'downloading');
+    const rotated = { ...match, audioInfo: { ...match.audioInfo, url: audio.url + '?v=2' } };
+    assert.equal(await f.start(rotated), null);
+    const other = await f.start({ ...rotated, source: 'other' });
+    assert.ok(other);
+    f.cloud.cancel(other);
+    file.resolve(new Response(new Uint8Array(8)));
+    await until(() => f.state().status === 'done');
+    assert.equal(f.counts.upload, 1);
+});
+
 test('duplicate start does not allocate another file task', async t => {
     let finish;
     const f = fixture(t, { upload: () => new Promise(resolve => { finish = resolve; }) });
     await f.start({ source: 'match' }); await until(() => f.state().status === 'uploading');
     assert.equal(await f.start({ source: 'match' }), null); assert.equal(f.cloud.getSnapshot().length, 1);
+    assert.equal(await f.start({ level: 'higher', audioInfo: { ...audio, url: 'https://cdn.test/rotated' } }), null);
+    const other = await f.start({ source: 'match', audioInfo: { ...audio, md5: 'f'.repeat(32), url: 'https://cdn.test/other' } });
+    assert.ok(other);
+    f.cloud.cancel(other);
     finish(); await until(() => f.state().status === 'done');
 });
 test('queued work does not acquire a second audio file while first is uploading', async t => {

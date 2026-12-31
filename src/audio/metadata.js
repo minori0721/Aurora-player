@@ -1,7 +1,9 @@
 import { describeDecodedQuality, describeAudioQualityFromInfo } from './quality.js';
 import { extractLyricsText } from '../lyrics/parser.js';
+import { isCloudAudio } from './resource.js';
 
 export function createMetadata({
+    resolver,
     covers: coversService,
     dom: domService,
     lyrics: lyricsService
@@ -56,26 +58,31 @@ export function createMetadata({
 
     let currentAudioQuality = '';
     let decoded = false;
+    let onlineSource = '网易云';
 
-    function setOnlineQuality(quality) {
+    function setOnlineQuality(quality, info) {
         currentAudioQuality = quality.label;
-        lyricsService.setArtistTag('网易云', currentAudioQuality);
+        const cloud = isCloudAudio(info) || info?.id && resolver?.origin?.(info.id, info) === 'confirmed';
+        onlineSource = cloud ? '网易云(云盘)' : '网易云';
+        lyricsService.setArtistTag(onlineSource, currentAudioQuality);
     }
 
     return {
         updateMediaSession,
         applyMetadata,
         get currentAudioQuality() { return currentAudioQuality; },
+        get onlineSource() { return onlineSource; },
         resetQuality() {
             currentAudioQuality = '';
+            onlineSource = '网易云';
             decoded = false;
         },
         setStreamQuality(info, url, header) {
-            if (!decoded) setOnlineQuality(describeAudioQualityFromInfo(info, url, header));
+            if (!decoded) setOnlineQuality(describeAudioQualityFromInfo(info, url, header), info);
         },
-        setDecodedQuality(quality) {
+        setDecodedQuality(quality, info) {
             decoded = true;
-            setOnlineQuality(quality);
+            setOnlineQuality(quality, info);
         },
         setLocalQuality(probe, buffer) {
             if (currentAudioQuality || !buffer.duration) return;

@@ -20,9 +20,10 @@
 .download-panel .panel-close { display:inline-block; background:none; border:none; font-size:1.4rem; cursor:pointer; color:var(--text-sub) }
 .quality-item { display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-radius:8px; background: rgba(255,255,255,0.6); }
 .quality-item > div:first-child { flex: 1 1 auto; min-width: 0; }
+.download-panel .quality-more { align-self: center; }
 .quality-action button { padding:6px 10px; }
 .quality-item.disabled { opacity:0.45; pointer-events:none; filter:grayscale(0.4); }
-.quality-meta { display: flex; flex-wrap: wrap; column-gap: .3em; color:var(--text-sub); font-size:0.9rem; }
+.quality-meta { display: flex; flex-wrap: wrap; column-gap: .3em; color:var(--text-sub); font-size:0.9rem; white-space:pre-line; }
 .quality-meta > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .playback-preference { min-width: 0; }
 .playback-preference select { min-height: 44px; min-width: 0; }

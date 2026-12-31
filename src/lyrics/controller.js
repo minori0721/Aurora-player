@@ -183,6 +183,7 @@ export function createLyrics({
     }
 
     function setArtistTag(sourceText, qualityText) {
+        if (sourceText === '网易云' && metadataService.onlineSource) sourceText = metadataService.onlineSource;
         const artistEl = domService.el.artist;
         for (const [className, value] of [['tag-source', sourceText], ['tag-quality', qualityText]]) {
             const text = value ? String(value) : '';
@@ -693,6 +694,12 @@ export function createLyrics({
         updateLocalLyrics,
         readLrcFile,
         fetchLyricById,
+        updateRecording(songId, identity, source) {
+            if (!recording || recording[0] !== songId) return;
+            recording = [songId, identity, Math.round(playbackService.playbackState.duration * 10)];
+            recordingSource = source;
+            sync.load(instrumentalLyrics ? null : lyricRows, recording, recordingSource);
+        },
         prefetchLyricById: lyricRequests.prefetch,
         takePrefetchedLyric: lyricRequests.take,
         cancelLyricPrefetch: lyricRequests.cancelPrefetch,

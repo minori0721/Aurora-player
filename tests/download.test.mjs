@@ -4,7 +4,7 @@ import { createDownload } from '../src/netease/download.js';
 import { FakeElement } from './helpers/host.mjs';
 import { mp3Fixture } from './helpers/mp3.mjs';
 
-function fixture(t, matched, audioInfo = null) {
+function fixture(t, matched, audioInfo = null, overrides = {}) {
     const dom = Object.fromEntries(['downloadClose', 'downloadCancel', 'downloadModal', 'downloadBtnMobile',
         'downloadBtn', 'downloadTitle', 'downloadTrackInfo', 'downloadListEl', 'downloadDestination'].map(key => [key, new FakeElement()]));
     const anchors = [], tasks = [], modalOpens = [], requests = [], headerCalls = [], matchCalls = [];
@@ -33,14 +33,105 @@ function fixture(t, matched, audioInfo = null) {
         cache: { cachedFetchJson: async raw => { requests.push(raw); return new URL(raw).pathname === '/song/music/detail'
             ? { data: Object.fromEntries(['standard', 'higher', 'exhigh', 'lossless', 'hires'].map(level => [level,
                 { br: 952000, sr: 48000, size: 36 * 1024 * 1024 }])) }
-            : { data: matched ? { url: null } : audioInfo || { url: 'https://cdn.test/music.mp3', type: 'mp3', br: 192000, sr: 44100, size: 5 * 1024 * 1024 } }; } },
+            : { data: matched ? { url: null } : typeof audioInfo === 'function' ? await audioInfo(new URL(raw).searchParams.get('level'))
+                : audioInfo || { url: 'https://cdn.test/music.mp3', type: 'mp3', br: 192000, sr: 44100, size: 5 * 1024 * 1024 } }; } },
         resolver: { isNeteaseTrialOnly: () => false, getNeteaseMatchStrategy: () => ['test'],
-            fetchNeteaseMatchAudio: async (...args) => { matchCalls.push(args); return { audioUrl: 'https://cdn.test/matched.mp3', source: 'test' }; } }
+            fetchNeteaseMatchAudio: async (...args) => { matchCalls.push(args); return { audioUrl: 'https://cdn.test/matched.mp3', source: 'test' }; }, ...overrides }
     });
     download.setCurrentTrack({ playToken: 7, netease: true, songId: 1, songData: { name: 'Example', ar: [] } });
     download.initialize();
     return { download, dom, anchors, tasks, modalOpens, requests, state, headerCalls, matchCalls };
 }
+
+for (const linked of [true, false]) {
+    test('duplicates on ordinary addresses can request missing qualities without a cloud label: ' + linked, async t => {
+        const queries = [];
+        const f = fixture(t, false, { url: 'https://cdn.test/a.flac', sr: 192000 }, {
+            guestDownload: async (id, level) => { queries.push(level); return null; }
+        });
+        f.download.setCurrentTrack({ playToken: 7, netease: true, songId: 1,
+            songData: { name: 'test', ar: [], pc: linked ? {} : null } });
+        await f.dom.downloadBtn.onclick();
+        const visible = f.dom.downloadListEl.children.filter(row => !row.hidden);
+        assert.equal(visible.length, 2);
+        assert.equal(visible[0].textContent.includes('关联云盘'), linked);
+        assert.doesNotMatch(visible[0].textContent, /云盘版本/);
+        assert.match(visible[0].textContent, /标准等 4 档返回同一文件/);
+        assert.equal(visible[1].textContent, '查找其他音质');
+        assert.deepEqual([f.requests.length, queries.length], [5, 0]);
+        await visible[1].onclick();
+        assert.deepEqual(queries.sort(), ['exhigh', 'higher', 'lossless', 'standard']);
+    });
+}
+
+test('a missing Hi-Res row explains the duplicate, and only that level is requested', async t => {
+    const calls = [];
+    const f = fixture(t, false, level => {
+        const br = { standard: 128000, higher: 192000, exhigh: 320000 }[level];
+        return br ? { url: 'https://cdn.test/' + level + '.mp3', br }
+            : { url: 'https://cdn.test/a.flac', sr: 44100 };
+    }, { guestDownload: async (id, level) => { calls.push(level); return { url: 'https://cdn.test/b.flac', sr: 96000 }; } });
+    await f.dom.downloadBtn.onclick();
+    const visible = () => f.dom.downloadListEl.children.filter(row => !row.hidden);
+    assert.match(visible()[3].textContent, /Hi-Res返回同一文件/);
+    await visible()[4].onclick();
+    assert.deepEqual(calls, ['hires']);
+    assert.equal(visible().filter(row => row.dataset.level).length, 5);
+    assert.doesNotMatch(visible()[3].textContent, /返回同一文件/);
+});
+
+for (const slow of ['hires', 'lossless']) {
+    test('conflicting names for the same FLAC are independent of response order: ' + slow, async t => {
+        const calls = [];
+        const f = fixture(t, false, async level => {
+            if (level === slow) await new Promise(resolve => setImmediate(resolve));
+            const br = { standard: 128000, higher: 192000, exhigh: 320000 }[level];
+            return br ? { url: 'https://cdn.test/' + level + '.mp3', br }
+                : { url: 'https://cdn.test/a.flac', sr: 44100, level, size: 8000000, br: 1000000 };
+        }, { guestDownload: async (id, level) => { calls.push(level); return null; } });
+        await f.dom.downloadBtn.onclick();
+        const visible = f.dom.downloadListEl.children.filter(row => !row.hidden);
+        assert.equal(visible[3].dataset.level, 'lossless');
+        assert.match(visible[3].textContent, /Hi-Res返回同一文件/);
+        assert.equal(visible[4].textContent, '查找其他音质');
+        assert.equal(f.requests.length, 5);
+        await visible[4].onclick();
+        assert.deepEqual(calls, ['hires']);
+    });
+}
+
+test('measured high resolution wins over a conflicting FLAC tier name', async t => {
+    const f = fixture(t, false, level => {
+        const br = { standard: 128000, higher: 192000, exhigh: 320000 }[level];
+        return br ? { url: 'https://cdn.test/' + level + '.mp3', br }
+            : { url: 'https://cdn.test/a.flac', sr: level === 'hires' ? 96000 : 44100, level, size: 8000000, br: 1000000 };
+    }, { guestDownload: async () => null });
+    await f.dom.downloadBtn.onclick();
+    assert.equal(f.dom.downloadListEl.children.filter(row => !row.hidden)[3].dataset.level, 'hires');
+    assert.equal(f.dom.downloadListEl.children.at(-1).textContent, '查找其他音质');
+    assert.equal(f.requests.length, 5);
+});
+
+test('one cloud file stays available while missing versions are searched only on demand', async t => {
+    const guest = [];
+    const f = fixture(t, false, {
+        url: 'https://m803.music.126.net/jd-musicrep-privatecloud-audio-public/example.flac',
+        type: 'FLAC', sr: 192000, size: 164707677, md5: 'c'.repeat(32)
+    }, { guestDownload: async (id, level) => {
+        guest.push(level);
+        return level === 'standard' ? { url: 'https://cdn.test/standard.mp3', br: 128000 } : null;
+    } });
+    await f.dom.downloadBtn.onclick();
+    const rows = () => f.dom.downloadListEl.children.filter(item => item.dataset.level && !item.hidden);
+    assert.equal(rows().length, 1);
+    assert.match(rows()[0].textContent, /Hi-Res.*云盘版本/);
+    assert.deepEqual([f.requests.length, guest.length, f.matchCalls.length], [5, 0, 0]);
+    const button = f.dom.downloadListEl.children.at(-1);
+    await Promise.all([button.onclick(), button.onclick()]);
+    assert.deepEqual(guest.sort(), ['exhigh', 'higher', 'lossless', 'standard']);
+    assert.deepEqual([rows().length, f.matchCalls.length, f.headerCalls.length], [3, 1, 1]);
+    assert.match(rows()[1].textContent, /128kbps.*曲库版本/);
+});
 
 test('an interrupted exit cannot clear the rows of a second closing download dialog', async t => {
     const { dom } = fixture(t, false);
@@ -204,11 +295,13 @@ for (const proxy of ['/proxy-download', 'https://proxy.minori0721.dpdns.org', 'h
         Object.defineProperty(globalThis, 'window', { configurable: true, value: { DOWNLOAD_PROXY_URL: proxy } });
         t.after(() => previous ? Object.defineProperty(globalThis, 'window', previous) : delete globalThis.window);
         await f.dom.downloadBtn.onclick();
-        await f.dom.downloadListEl.children[0].querySelector('.quality-action').children[0].onclick();
+        const visible = f.dom.downloadListEl.children.filter(row => !row.hidden);
+        assert.equal(visible.length, 1);
+        await visible[0].querySelector('.quality-action').children[0].onclick();
         assert.equal(f.anchors.length, 1);
         const anchor = f.anchors[0], url = new URL(anchor.href, 'https://player.example');
         assert.equal(url.searchParams.get('url'), 'https://cdn.test/music.mp3');
-        assert.match(url.searchParams.get('filename'), /^Example.*\[standard\]\.mp3$/);
+        assert.match(url.searchParams.get('filename'), /^Example.*\[higher\]\.mp3$/);
         assert.equal(anchor.href.startsWith(proxy + '?'), true);
         assert.equal(anchor.target, '_blank'); assert.equal(anchor.rel, 'noopener');
         assert.equal(anchor.download, url.searchParams.get('filename'));

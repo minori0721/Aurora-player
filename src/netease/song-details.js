@@ -29,7 +29,7 @@ export function planDetailWindow(queue, index, mode, { nextIndex = null, loading
     return entries;
 }
 
-export function createSongDetails({ api, auth, cache, content, debug, onlinePlaylist, playback, playlistView, prefetch, queue, transfer } = {}) {
+export function createSongDetails({ api, auth, cache, content, debug, onlinePlaylist, playback, playlistView, prefetch, queue, resolver, transfer } = {}) {
     const inFlight = new Map();
     const failures = new Map();
     let confirmed = new WeakSet();
@@ -113,9 +113,18 @@ export function createSongDetails({ api, auth, cache, content, debug, onlinePlay
             if (!scopeCurrent(snapshot) || job.controller.signal.aborted) throw abortError();
             if (!Array.isArray(json?.songs) || (json.code !== undefined && Number(json.code) !== 200)) throw new Error('Invalid song details');
             const songs = new Map(json.songs.filter(song => song && typeof song.name === 'string').map(song => [Number(song.id), song]));
+            if (Array.isArray(json.privileges)) {
+                for (const privilege of json.privileges) {
+                    const id = Number(privilege?.id), song = songs.get(id);
+                    if (song && (privilege.cs === true || privilege.cs === 1)) {
+                        songs.set(id, { ...song, privilege: { ...song.privilege, cs: true } });
+                    }
+                }
+            }
             job.settled = true;
             job.records.forEach(record => {
                 const song = songs.get(record.id) || null;
+                if (song?.pc?.md5) resolver?.rememberCloudFile?.(record.id, song.pc);
                 if (song) { confirmed.add(song); failures.delete(record.id); }
                 else coolDown(record.id);
                 record.resolve(song);

@@ -1,6 +1,7 @@
 import { formatSampleRate, inferAudioTypeFromUrl, parseFlacStreamInfoFromBuffer } from '../audio/quality.js';
 import { readMp3StreamInfo } from '../audio/mp3.js';
 import { getNeteaseSongArtists } from '../lyrics/matching.js';
+import { actualLevel, cloudEvidence, sameAudio } from '../audio/resource.js';
 
 export function createDownload({
     api: apiService,
@@ -176,13 +177,74 @@ export function createDownload({
                     return null;
                 });
 
-                const probeJobs = [];
-                for (const q of QUALITY_LEVELS) {
+                const probeJobs = [], entries = [], unavailable = new Map();
+                const evidence = info => resolverService.origin?.(songId, info, playing.songData) || cloudEvidence(info, playing.songData);
+                function fileEvidence(info, level) {
+                    if (!level) return 0;
+                    if (level === 'hires') return info.sr > 48000 || info.bitsPerSample > 16 ? 3 : 1;
+                    if (level === 'lossless' && info.sr && info.bitsPerSample) return 3;
+                    return 2;
+                }
+                function groupFiles() {
+                    const visible = [];
+                    // Prefer measured resolution over a conflicting tier name. Break
+                    // ties by requested tier and original row order, never response time.
+                    const ranked = entries.map(entry => {
+                        const info = entry.info();
+                        const key = actualLevel(info);
+                        return { entry, info, key, evidence: fileEvidence(info, key), exact: entry.level === key };
+                    }).sort((a, b) => b.evidence - a.evidence || b.exact - a.exact || a.entry.order - b.entry.order);
+                    for (const { entry, info, key } of ranked) {
+                        entry.item.hidden = visible.some(other => sameAudio(info, other.info()));
+                        if (entry.item.hidden) continue;
+                        const quality = QUALITY_LEVELS.find(q => q.key === key);
+                        entry.title.textContent = quality?.label || inferAudioTypeFromUrl(info.url, info.type)?.toUpperCase() || '音质待确认';
+                        visible.push(entry);
+                    }
+                    for (const [level, item] of unavailable) {
+                        item.hidden = visible.some(entry => actualLevel(entry.info()) === level);
+                    }
+                    return visible;
+                }
+                function explainFiles(afterSearch = false) {
+                    const visible = groupFiles();
+                    const missing = QUALITY_LEVELS.filter(q => !visible.some(entry => actualLevel(entry.info()) === q.key));
+                    for (const entry of visible) {
+                        const same = entries.filter(other => sameAudio(entry.info(), other.info()));
+                        const labels = missing.filter(q => same.some(other => other.level === q.key && other.extra === afterSearch))
+                            .map(q => q.label.split(' ')[0]);
+                        const linked = evidence(entry.info()) === 'possible';
+                        const notes = [];
+                        if (linked && !entry.extra) notes.push('已关联云盘，来源待确认');
+                        if (labels.length) {
+                            const levels = labels.length > 2 ? labels[0] + '等 ' + labels.length + ' 档' : labels.join('、');
+                            notes.push(levels + (same.length > 1 ? '返回同一文件' : '返回此版本'));
+                        }
+                        entry.note.textContent = notes.join('\n');
+                        entry.note.hidden = !notes.length;
+                    }
+                    return missing;
+                }
+                let rowOrder = 0;
+                function queueProbe(q, extra = false) {
+                    const order = rowOrder++;
+                    // An explicit second lookup replaces a failed row, never an available file.
+                    unavailable.get(q.key)?.remove();
+                    unavailable.delete(q.key);
                     const item = document.createElement('div');
                     item.className = 'quality-item';
                     item.dataset.level = q.key;
                     const left = document.createElement('div');
-                    left.innerHTML = `<div style="font-weight:600">${q.label}</div><div class="quality-meta">检测中…</div>`;
+                    const title = document.createElement('div');
+                    title.style.fontWeight = '600';
+                    title.textContent = q.label;
+                    const meta = document.createElement('div');
+                    meta.className = 'quality-meta';
+                    meta.textContent = '检测中…';
+                    const note = document.createElement('div');
+                    note.className = 'quality-meta';
+                    note.hidden = true;
+                    left.append(title, meta, note);
                     const right = document.createElement('div');
                     right.className = 'quality-action';
                     const checkBtn = document.createElement('button');
@@ -201,17 +263,22 @@ export function createDownload({
                             let useMatchForVip = false;
                             let matchSource = '';
                             let matchFailure = null;
+                            let lookupFailed = false;
 
                             // 1. 优先尝试官方客户端下载接口；如果只有试听或没有链接，再交给 match 兜底。
                             try {
-                                const downloadJson = await cacheService.cachedFetchJson(apiService.buildApiUrl(`/song/download/url/v1?id=${songId}&level=${level}`), { ...probeOptions, accountCookie }, 30_000);
+                                const downloadJson = extra
+                                    ? { data: await resolverService.guestDownload(songId, level, probeOptions) }
+                                    : await cacheService.cachedFetchJson(apiService.buildApiUrl(`/song/download/url/v1?id=${songId}&level=${level}`), { ...probeOptions, accountCookie }, 30_000);
                                 if (!probeIsCurrent()) return;
                                 if (downloadJson?.data?.url && !resolverService.isNeteaseTrialOnly(downloadJson.data)) {
                                     data = downloadJson.data;
+                                    if (!extra && level === 'standard') resolverService.rememberStandardDownload?.(songId, data);
                                 }
                             } catch(e) {
                                 if (e?.name === 'AbortError' || !probeIsCurrent()) return;
-                                // 接口拉取失败
+                                lookupFailed = true;
+                                if (Number(e.status) === 429) throw e;
                             }
 
                             // 2. 如果官方下载接口没拿到完整音频，无缝切入 match 接口兜底。
@@ -240,7 +307,7 @@ export function createDownload({
                                     }
                                 } catch(e) {
                                     if (e?.name === 'AbortError' || !probeIsCurrent()) return;
-                                    // match 接口也获取失败
+                                    lookupFailed = true;
                                 }
                             }
 
@@ -271,7 +338,10 @@ export function createDownload({
                                     if (['lossless', 'hires'].includes(level) && realExt === 'mp3') notes.push('· 未取得无损');
                                     else if (level === 'hires' && realExt === 'flac' && data.bitsPerSample
                                         && data.bitsPerSample <= 16 && sampleRate <= 48000) notes.push('· 实际为无损');
-                                    const isUpgrade = ['standard', 'higher'].includes(level) && realExt === 'flac';
+                                    const cloud = evidence(data) === 'confirmed';
+                                    if (cloud) notes.push('(云盘版本)');
+                                    else if (extra && !useMatchForVip) notes.push('(曲库版本)');
+                                    const isUpgrade = !cloud && ['standard', 'higher'].includes(level) && realExt === 'flac';
                                     if (isUpgrade) notes.push('(自动升级)');
                                     metaEl.replaceChildren();
                                     [parts.join(' '), ...notes].forEach((text, index) => {
@@ -298,14 +368,14 @@ export function createDownload({
                                     if (destination === 'cloud') {
                                         try {
                                             await cloudService.start({ songId, songData: playing.songData || playing,
-                                                level, source: useMatchForVip ? matchSource || 'auto' : '', audioInfo: { ...data } });
+                                                level, guest: extra && !useMatchForVip, source: useMatchForVip ? matchSource || 'auto' : '', audioInfo: { ...data } });
                                         } catch (error) {
                                             metaEl.textContent = error.message || '云盘任务启动失败';
                                         }
                                         return;
                                     }
                                     const safeName = (songName + ' - ' + artists).replace(/[\\/:*?"<>|]+/g, '_').slice(0,120);
-                                    const fileName = `${safeName} [${level}]${realExt ? `.${realExt}` : ''}`;
+                                    const fileName = `${safeName} [${actualLevel(data) || realExt || 'audio'}]${realExt ? `.${realExt}` : ''}`;
 
                                     const baseUrl = window.DOWNLOAD_PROXY_URL || '/proxy-download';
                                     const proxyUrl = `${baseUrl}?url=${encodeURIComponent(data.url)}&filename=${encodeURIComponent(fileName)}`;
@@ -320,13 +390,15 @@ export function createDownload({
                                     a.remove();
                                 };
                                 rightArea.appendChild(dlBtn);
+                                entries.push({ item: it, title, note, level, extra, order, info: () => data });
+                                groupFiles();
                                 if (useMatchForVip) metadataUpdates.push(inspectMatch(data.url).then(info => {
                                     if (!probeIsCurrent()) return;
                                     data = { ...data, ...info };
                                     realExt = info.type || realExt;
                                     updateMeta();
                                 }).catch(() => {}));
-                                else if (data.level === level && (!data.br || !data.sr || !data.size)) {
+                                else if (!extra && evidence(data) !== 'confirmed' && data.level === level && (!data.br || !data.sr || !data.size)) {
                                     metadataUpdates.push(getQualityDetail().then(payload => {
                                         if (!probeIsCurrent()) return;
                                         fallbackDetail = extractNeteaseQualityDetail(payload, level);
@@ -339,9 +411,10 @@ export function createDownload({
 
                                 // 1. 给整行添加 disabled 类 (CSS中需设置 opacity: 0.5; pointer-events: none;)
                                 it.classList.add('disabled');
+                                unavailable.set(level, it);
 
                                 // 2. 更新文本提示
-                                metaEl.textContent = matchFailure?.failures?.some(failure => !['empty', 'trial'].includes(failure.kind))
+                                metaEl.textContent = lookupFailed || matchFailure?.failures?.some(failure => !['empty', 'trial'].includes(failure.kind))
                                     ? '音源暂不可用，请稍后重试' : '暂无完整音频资源';
                                 metaEl.title = matchFailure?.userMessage || '';
                                 metaEl.style.color = 'var(--text-sub)'; // 恢复默认颜色
@@ -358,17 +431,36 @@ export function createDownload({
                         } catch (e) {
                             if (e?.name === 'AbortError' || !probeIsCurrent()) return;
                             it.classList.add('disabled');
-                            const metaEl = it.querySelector('.quality-meta'); if (metaEl) metaEl.textContent = 'Err';
+                            unavailable.set(level, it);
+                            const metaEl = it.querySelector('.quality-meta');
+                            if (metaEl) metaEl.textContent = Number(e.status) === 429 ? '请求过于频繁，请稍后重试' : '检测失败';
                             const rightArea = it.querySelector('.quality-action'); rightArea.innerHTML = '';
                         }
                     })(item, q.key));
                 }
+                for (const q of QUALITY_LEVELS) queueProbe(q);
                 const runProbes = async () => {
                     while (probeIsCurrent() && probeJobs.length) await probeJobs.shift()();
                 };
                 await Promise.all([runProbes(), runProbes()]);
                 await Promise.all(metadataUpdates);
-                if (downloadProbeController === probeController) downloadProbeController = null;
+                if (!probeIsCurrent()) return;
+                const missing = explainFiles();
+                if (resolverService.guestDownload && missing.length) {
+                    const more = document.createElement('button');
+                    more.className = 'glass-btn quality-more';
+                    more.textContent = '查找其他音质';
+                    more.onclick = async () => {
+                        if (!probeIsCurrent() || more.disabled) return;
+                        more.disabled = true;
+                        more.remove();
+                        for (const q of missing) queueProbe(q, true);
+                        await Promise.all([runProbes(), runProbes()]);
+                        await Promise.all(metadataUpdates);
+                        if (probeIsCurrent()) explainFiles(true);
+                    };
+                    domService.downloadListEl.appendChild(more);
+                }
             };
         }
     };

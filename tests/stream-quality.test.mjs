@@ -166,7 +166,7 @@ function onlineFixture({ type = 'flac', header = async () => flacHeader(), prelo
         async fetchAudioHeader(url, request) { headerCalls++; return header(url, request); },
         fetchAudioDataWithFallback() { fullCalls++; throw new Error('Unexpected full download'); }
     };
-    const resolved = { candidates: [`https://cdn.test/a.${type}`], audioInfo: { type, sr: 44100, br } };
+    const resolved = { candidates: [`https://cdn.test/a.${type}`], audioInfo: { type, sr: 44100, br, md5: 'a'.repeat(32) } };
     const playback = {
         get _currentPlayActionToken() { return token; }, playbackPreference: 'stream', playbackWantsPlay: true,
         audioBuffer: null, isStreaming: false,
@@ -251,6 +251,36 @@ test('a new loop preparation can refresh again after a failed replacement URL', 
     await f.options.loadComplete();
     assert.deepEqual(urls, [f.resolved.candidates[0], 'fresh-1', 'fresh-2']);
 });
+
+for (const change of ['digest', 'metadata-duration', 'decoded-duration', 'unknown-match']) {
+    test('loop renewal refuses a different or unverifiable recording: ' + change, async () => {
+        const f = onlineFixture();
+        if (change === 'unknown-match') {
+            delete f.resolved.audioInfo.md5;
+            f.resolved.usedMatch = true;
+            f.resolved.matchSource = 'test';
+        }
+        await f.start();
+        f.playback.playbackState = { duration: 42 };
+        f.resolver.invalidateNeteaseResolvedAudioCache = async () => {};
+        f.resolver.resolveNeteaseAudioUrlWithTimeout = async () => ({
+            audioInfo: { ...f.resolved.audioInfo, time: change === 'metadata-duration' ? 39000 : 42000,
+                md5: (change === 'digest' ? 'b' : 'a').repeat(32) },
+            candidates: ['https://cdn.test/renewed.flac']
+        });
+        const urls = [];
+        f.transfer.fetchAudioDataWithFallback = async ([audioUrl]) => {
+            urls.push(audioUrl);
+            if (urls.length === 1) throw Object.assign(Error('expired'), { status: 403 });
+            return { audioUrl, buffer: flacHeader() };
+        };
+        f.playback.decodePlaybackLoad = async () => ({ duration: 39, sampleRate: 44100 });
+        await assert.rejects(f.options.loadComplete(), /请重新播放/);
+        assert.equal(urls.length, change === 'decoded-duration' ? 2 : 1);
+        assert.equal(f.playback.audioBuffer, null);
+        assert.equal(f.playback.playbackState.duration, 42);
+    });
+}
 
 test('a stalled preparation retries only once per attempt', async () => {
     const f = onlineFixture();

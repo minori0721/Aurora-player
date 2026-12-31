@@ -1,5 +1,7 @@
 import { toHttps } from '../shared/text.js';
-import { checkAudioSize, completeAudioLimit } from './media.js';
+import { checkAudioSize, completeAudioLimit, createMediaTransport } from './media.js';
+import { canRecover, createRecovery, downloadWithStandby } from './recovery.js';
+import { actualLevel, audioDigest, cloudEvidence } from './resource.js';
 import { createAudioQualityProbe, describeDecodedQuality, inferAudioTypeFromUrl, parseFlacStreamInfoFromBuffer } from './quality.js';
 import { readMp3StreamInfo } from './mp3.js';
 import { getNeteaseSongArtists } from '../lyrics/matching.js';
@@ -108,53 +110,95 @@ export function createOnlinePlayback({
         const signal = controller.signal;
         const prefetchedLyric = lyricsService.takePrefetchedLyric(songId, { signal });
         if (!cover) supplementPlayingSongDetail(songId, myPlayToken, detail => { song = detail; });
+        let lyricOptions;
         const startLyrics = (info, matchSource) => {
-            void lyricsService.fetchLyricById(songId, { signal, prefetched: prefetchedLyric,
-                matchSource,
-                recording: info?.md5 || [info?.type, info?.size, info?.br],
-                isCurrent: () => playbackService.isPlaybackActionCurrent(myPlayToken) })
+            const recording = info?.md5 || [info?.type, info?.size, info?.br];
+            if (lyricOptions) {
+                Object.assign(lyricOptions, { recording, matchSource });
+                lyricsService.updateRecording?.(songId, recording, matchSource);
+                return;
+            }
+            lyricOptions = { signal, prefetched: prefetchedLyric, matchSource, recording,
+                isCurrent: () => playbackService.isPlaybackActionCurrent(myPlayToken) };
+            void lyricsService.fetchLyricById(songId, lyricOptions)
                 .catch(error => debugService.log(`歌词任务异常：${error?.message || error}`, 'error'));
         };
 
         const sourceGeneration = authService.authGeneration;
+        const requestedLevel = authService.neteaseQuality;
+        const feedback = queueService.playMode !== 2 ? resolverService.playbackHistory?.(songId, requestedLevel, preferStream) : null;
+        const origin = info => resolverService.origin?.(songId, info, song) || cloudEvidence(info, song);
+        function logVersion(resource, action) {
+            const info = resource.audioInfo;
+            const kind = origin(info);
+            const label = resource.usedMatch ? '备用音源' : resource.guest ? '公开曲库'
+                : kind === 'confirmed' ? '网易云(云盘)' : kind === 'possible' ? '网易云(关联云盘，来源未确认)' : '网易云';
+            const details = [actualLevel(info) || '档位待确认', inferAudioTypeFromUrl(info.url, info.type)?.toUpperCase(),
+                info.sr ? info.sr / 1000 + ' kHz' : info.br ? Math.round(info.br / 1000) + ' kbps' : '',
+                info.size > 0 ? (info.size / 1048576).toFixed(1) + ' MiB' : ''];
+            debugService.log(action + ' · ' + label + ' · 请求 ' + requestedLevel + ' · 实际 ' + details.filter(Boolean).join(' '));
+        }
         const guard = (generation = sourceGeneration) => {
             playbackService.assertPlaybackActionCurrent(myPlayToken);
             if (signal.aborted) throw signal.reason || new DOMException('aborted', 'AbortError');
             if (generation !== authService.authGeneration) throw new Error('账号状态已改变，请重试');
         };
 
-        async function refreshUrl(generation, level) {
+        async function refreshUrl(generation, level, previous, requestSignal) {
+            if (previous.versionLevel && generation === sourceGeneration) {
+                return resolverService.refreshVersion(songId, previous, requestSignal);
+            }
             const cookie = authService.neteaseCookie;
             await resolverService.invalidateNeteaseResolvedAudioCache(songId, level, cookie);
             guard(generation);
             const fresh = await resolverService.resolveNeteaseAudioUrlWithTimeout(songId, cookie, level,
-                { signal, useQueue: true, cacheScope: 'none' }, 0, resolverService.getNeteaseMatchStrategy(level));
+                { signal: requestSignal, useQueue: true, cacheScope: 'none' }, 0, resolverService.getNeteaseMatchStrategy(level));
             guard(generation);
             if (!fresh.candidates?.length) throw fresh.error || new Error('NO_URL_FROM_OFFICIAL');
             return fresh;
         }
 
-        async function downloadComplete(resolved, generation = sourceGeneration, budget = recoveryBudget, retry = false) {
+        function recoveryFor(original) {
+            return createRecovery({ original, signal, transfer: transferService, guard, log: debugService.log,
+                canContinue: () => playbackService.playbackWantsPlay !== false && queueService.playMode !== 2 && !loopService.preparingLoop,
+                duration: durationOf(original.audioInfo),
+                lookup: (step, attemptSignal) => resolverService.alternativeAudio(songId, original, requestedLevel, step, attemptSignal) });
+        }
+
+        async function downloadComplete(resolved, generation = sourceGeneration, budget = recoveryBudget, retry = false,
+            { signal: requestSignal = signal, onProgress, pinVersion = false } = {}) {
             guard(generation);
-            const level = authService.neteaseQuality;
+            const level = pinVersion && generation === sourceGeneration ? requestedLevel : authService.neteaseQuality;
             const maxBytes = completeAudioLimit();
-            if (retry) {
+            async function refresh() {
                 budget.urlRefreshUsed = true;
-                resolved = await refreshUrl(generation, level);
+                const fresh = await refreshUrl(generation, level, resolved, requestSignal);
+                if (pinVersion) {
+                    // A new URL for the same song need not point at the same recording.
+                    const digest = audioDigest(resolved.audioInfo);
+                    const same = digest ? digest === audioDigest(fresh.audioInfo)
+                        : resolved.candidates[0] === fresh.candidates[0];
+                    const duration = playbackService.playbackState.duration;
+                    if (!same || duration && fresh.audioInfo.time && Math.abs(fresh.audioInfo.time / 1000 - duration) > 2) {
+                        throw new Error('无法确认是当前音频版本，请重新播放后再试');
+                    }
+                }
+                resolved = fresh;
             }
+            if (retry) await refresh();
             while (true) {
                 guard(generation);
                 checkAudioSize(resolved.audioInfo?.size, maxBytes);
                 try {
-                    const result = await transferService.fetchAudioDataWithFallback(resolved.candidates, { signal, maxBytes });
+                    const result = await transferService.fetchAudioDataWithFallback(resolved.candidates, { signal: requestSignal, maxBytes, onProgress });
                     guard(generation);
                     if (result.tooLarge) checkAudioSize(result.byteLength, maxBytes);
                     return { ...resolved, ab: result.buffer, audioUrl: result.audioUrl };
                 } catch (error) {
                     guard(generation);
+                    if (requestSignal.aborted) throw error;
                     if (!budget.urlRefreshUsed && [401, 403, 404, 410].includes(Number(error.status))) {
-                        budget.urlRefreshUsed = true;
-                        resolved = await refreshUrl(generation, level);
+                        await refresh();
                     } else if (!budget.stallRecoveryUsed && error.code === 'AUDIO_STALLED') {
                         budget.stallRecoveryUsed = true;
                     } else throw error;
@@ -170,14 +214,51 @@ export function createOnlinePlayback({
                 promoting, checkSource: () => guard(generation)
             });
             guard(generation);
-            return { generation, buffer, quality: describeDecodedQuality(probe, buffer, audioInfo) };
+            return { generation, buffer, audioInfo, quality: describeDecodedQuality(probe, buffer, audioInfo),
+                measured: { ...(probe.mp3Info || probe.flacInfo), size: probe.byteLength } };
         }
 
-        async function playComplete(input) {
-            domService.el.bufferLine.style.setProperty('--buffered', '80%');
-            const { buffer, quality } = await decodeComplete(input);
+        async function playComplete(resolved) {
+            let input, decoded;
+            try {
+                input = resolved.ab ? resolved : await downloadComplete(resolved);
+                domService.el.bufferLine.style.setProperty('--buffered', '80%');
+                decoded = await decodeComplete(input);
+            } catch (error) {
+                guard();
+                if (!canRecover(error) || !resolverService.alternativeAudio || queueService.playMode === 2
+                    || input && error.code === 'AUDIO_BUDGET') throw error;
+                const duration = durationOf(resolved.audioInfo);
+                feedback?.failed(resolved);
+                debugService.log('完整音频不可用，检查备用版本', 'warn');
+                const recover = recoveryFor(resolved);
+                while (!decoded) {
+                    const next = await recover(async (candidate, attemptSignal) => {
+                        checkAudioSize(candidate.audioInfo.size);
+                        const file = await transferService.fetchAudioDataWithFallback(candidate.candidates, {
+                            signal: attemptSignal, maxBytes: completeAudioLimit()
+                        });
+                        attemptSignal.throwIfAborted();
+                        return file.tooLarge ? null : { ...candidate, ab: file.buffer, audioUrl: file.audioUrl };
+                    });
+                    if (!next) throw error;
+                    input = next;
+                    try {
+                        const result = await decodeComplete(input);
+                        if (!duration || Math.abs(result.buffer.duration - duration) <= 2) decoded = result;
+                        else debugService.log('备用音频时长不符，已跳过', 'warn');
+                    }
+                    catch (decodeError) {
+                        guard();
+                        if (!canRecover(decodeError) || decodeError.code === 'AUDIO_BUDGET') throw decodeError;
+                    }
+                }
+            }
+            guard();
+            const { buffer, quality } = decoded;
             playbackService.commitDecodedAudio(myPlayToken, buffer);
-            metadataService.setDecodedQuality(quality);
+            feedback?.confirmed(input, buffer.duration, decoded.measured);
+            metadataService.setDecodedQuality(quality, input.audioInfo);
             debugService.log(`音质：${quality.label}`, 'success');
             domService.el.bufferLine.style.setProperty('--buffered', '100%');
             const track = queueService.playlist[queueService.curIdx];
@@ -201,7 +282,46 @@ export function createOnlinePlayback({
                 if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = ''; }
             };
             let previousAttempt = null;
-            const loadComplete = async ({ retry = false } = {}) => {
+            let recover;
+            let confirmedDuration = 0, measured;
+            const recoverStream = async (manual, probeSignal) => {
+                guard();
+                if (!resolverService.alternativeAudio) return null;
+                if (!probeSignal) feedback?.failed(resolved);
+                if (!recover || manual) recover = recoveryFor(resolved);
+                return recover(async (next, attemptSignal) => {
+                    const replacement = createMediaTransport(next.candidates[0], { waitForCanPlay: !!probeSignal });
+                    try {
+                        await transferService.awaitWithSignal(replacement.ready, attemptSignal);
+                        guard();
+                        const duration = durationOf(resolved.audioInfo);
+                        if (duration && replacement.duration && Math.abs(replacement.duration - duration) > 2) {
+                            replacement.dispose();
+                            debugService.log('备用音频实际时长不符，已跳过', 'warn');
+                            return null;
+                        }
+                        return { media: replacement, commit() {
+                            if (probeSignal) feedback?.failed(resolved);
+                            releaseEncoded();
+                            resolved = next;
+                            confirmedDuration = 0;
+                            measured = null;
+                            previousAttempt = null;
+                            logVersion(next, '备用音频已就绪');
+                            if (lyricOptions) {
+                                metadataService.setStreamQuality(next.audioInfo, next.candidates[0]);
+                                loopService.loopAudioReady?.(next.audioInfo, next.matchSource);
+                                startLyrics(next.audioInfo, next.matchSource);
+                                supplementStreamQuality().catch(() => {});
+                            }
+                        } };
+                    } catch (error) {
+                        replacement.dispose();
+                        throw error;
+                    }
+                }, probeSignal);
+            };
+            const loadComplete = async ({ retry = false, canProbe, pinVersion = true } = {}) => {
                 // The playing stream may outlive its account; each promotion belongs to one generation.
                 const generation = authService.authGeneration;
                 const changed = generation !== sourceGeneration;
@@ -212,8 +332,25 @@ export function createOnlinePlayback({
                 // Only the first preparation shares recovery limits with preloading.
                 const refresh = retry || changed || previousAttempt?.urlRefreshUsed;
                 previousAttempt = previousAttempt ? { urlRefreshUsed: false, stallRecoveryUsed: false } : recoveryBudget;
-                const input = await downloadComplete(resolved, generation, previousAttempt, refresh);
-                return decodeComplete(input, true, generation);
+                const decode = async input => {
+                    const result = await decodeComplete(input, true, generation);
+                    const duration = playbackService.playbackState.duration;
+                    if (pinVersion && previousAttempt.urlRefreshUsed && duration && Math.abs(result.buffer.duration - duration) > 2) {
+                        throw new Error('完整音频与当前版本时长不符，请重新播放后再试');
+                    }
+                    return result;
+                };
+                const eligible = () => canProbe() && !globalThis.document?.hidden && navigator.onLine !== false
+                    && generation === authService.authGeneration && playbackService.playbackWantsPlay !== false
+                    && queueService.playMode !== 2 && !loopService.preparingLoop && !loopService.loopState?.active;
+                if (canProbe && !refresh && !recover && resolverService.alternativeAudio
+                    && globalThis.AbortSignal?.any && eligible()) {
+                    return downloadWithStandby({ signal, eligible, decode,
+                        download: (child, onProgress) => downloadComplete(resolved, generation, previousAttempt, false,
+                            { signal: child, onProgress, pinVersion }),
+                        probe: child => recoverStream(false, child) });
+                }
+                return decode(await downloadComplete(resolved, generation, previousAttempt, refresh, { pinVersion }));
             };
             const supplementStreamQuality = async () => {
                 const audioUrl = resolved.candidates[0], info = resolved.audioInfo;
@@ -226,9 +363,24 @@ export function createOnlinePlayback({
                 guard();
                 if (!streamInfo || resolved.candidates[0] !== audioUrl || playbackService.audioBuffer || !playbackService.isStreaming) return;
                 metadataService.setStreamQuality(info, audioUrl, streamInfo);
+                // Header reads may finish before or after the first playback progress.
+                measured = streamInfo;
+                if (confirmedDuration && resolved.usedMatch) feedback?.confirmed(resolved, confirmedDuration, measured);
             };
-            await playbackService.prepareStream(load, {
+            const prepared = await playbackService.prepareStream(load, {
                 url: objectUrl || resolved.candidates[0], media, loadComplete, releaseEncoded,
+                recoverStream,
+                confirmed(duration) {
+                    confirmedDuration = duration;
+                    feedback?.confirmed(resolved, duration, measured);
+                },
+                skipComplete(error) {
+                    if (resolved.audioInfo?.size > completeAudioLimit()) return '文件超过完整加载上限，跳过整曲加载';
+                    if (!blob && inferAudioTypeFromUrl(resolved.candidates[0], resolved.audioInfo?.type) === 'flac'
+                        && ['DEMUXER_ERROR_COULD_NOT_OPEN', 'DEMUXER_ERROR_COULD_NOT_PARSE'].includes(error.reason))
+                        return '浏览器无法解析 FLAC，跳过重复加载';
+                    return '';
+                },
                 async lyricSampleSource(sampleSignal) {
                     guard();
                     if (blob) return { blob };
@@ -243,7 +395,7 @@ export function createOnlinePlayback({
                 dispose() { controller.abort(); releaseEncoded(); },
                 onComplete(result) {
                     guard(result.generation);
-                    metadataService.setDecodedQuality(result.quality);
+                    metadataService.setDecodedQuality(result.quality, result.audioInfo);
                 }
             });
             guard();
@@ -256,30 +408,15 @@ export function createOnlinePlayback({
             startLyrics(resolved.audioInfo, resolved.matchSource);
             prefetchService.prewarmNextNeteaseSongUrl();
             prefetchService.prefetchUpcomingNeteaseDetails();
-            supplementStreamQuality().catch(() => {});
+            if (prepared !== false) supplementStreamQuality().catch(() => {});
         }
         try {
 
             // 如果预取目标仍是当前歌曲，则复用完整音频或已预热的 URL。
             // 正式播放会接管同一个下载 Promise，不因短暂等待而取消它。
-            let prewarmedResolved = null;
-            let prewarmedMedia = null;
+            let consumed;
             try {
-                const consumed = await prefetchService.takeNeteasePreload(songId, { signal, preferStream });
-                if (!playbackService.isPlaybackActionCurrent(myPlayToken) || signal.aborted) return;
-                prewarmedResolved = consumed?.resolved || null;
-                prewarmedMedia = consumed?.media || null;
-                if (consumed?.ab) {
-                    if (preferStream) {
-                        const { ab, ...resolved } = consumed;
-                        if (!resolved.candidates?.length) resolved.candidates = [resolved.audioUrl];
-                        await useStream(resolved, ab);
-                        return;
-                    }
-                    lyricsService.showLyricStatus('使用预加载音频...');
-                    await playComplete(consumed);
-                    return;
-                }
+                consumed = await prefetchService.takeNeteasePreload(songId, { signal, preferStream });
             } catch (e) {
                 if (!playbackService.isPlaybackActionCurrent(myPlayToken) || signal.aborted) return;
                 if (e.stale || e.message === 'stale') return;
@@ -288,11 +425,25 @@ export function createOnlinePlayback({
                 debugService.log('预取数据复用失败，回退正常加载：' + (e && e.message), 'warn');
                 prefetchService.cancelNextPreload();
             }
+            const prewarmedMedia = consumed?.media;
+            try { guard(); }
+            catch (error) { prewarmedMedia?.dispose(); throw error; }
+            // Once adopted, a failed file shares the normal play action's recovery budget.
+            if (consumed?.ab) {
+                if (consumed.audioInfo) logVersion(consumed, '复用预加载');
+                if (preferStream) {
+                    const { ab, ...meta } = consumed;
+                    if (!meta.candidates?.length) meta.candidates = [meta.audioUrl];
+                    await useStream(meta, ab);
+                } else {
+                    lyricsService.showLyricStatus('使用预加载音频...');
+                    await playComplete(consumed);
+                }
+                return;
+            }
 
             // 获取音频URL - 使用新版API指定音质，优先从缓存获取（短时缓存）
-            if (playbackService._currentPlayActionToken !== myPlayToken) throw new Error('stale');
-
-            const resolved = prewarmedResolved || await resolverService.resolveNeteaseAudioUrlWithTimeout(
+            let resolved = consumed?.resolved || await resolverService.resolveNeteaseAudioUrlWithTimeout(
                 songId,
                 authService.neteaseCookie,
                 authService.neteaseQuality,
@@ -300,7 +451,21 @@ export function createOnlinePlayback({
                 30_000,
                 resolverService.getNeteaseMatchStrategy(authService.neteaseQuality)
             );
-            if (playbackService._currentPlayActionToken !== myPlayToken) { controller.abort(); throw new Error('stale'); }
+            try { guard(); }
+            catch (error) { prewarmedMedia?.dispose(); controller.abort(); throw error; }
+            const replay = !prewarmedMedia && queueService.playMode !== 2 && feedback?.replay(resolved);
+            if (replay) {
+                resolved = replay;
+                debugService.log('跳过刚刚失败的文件，复用已验证的备用版本');
+            } else if (!prewarmedMedia && resolved.audioInfo && origin(resolved.audioInfo) === 'confirmed'
+                && queueService.playMode !== 2) {
+                if (globalThis.document?.hidden) {
+                    resolved = resolverService.verifiedVersion?.(songId, resolved, requestedLevel, preferStream, true) || resolved;
+                } else if (resolverService.preferRequestedLevel) {
+                    resolved = await resolverService.preferRequestedLevel(songId, resolved, requestedLevel, signal, preferStream);
+                }
+                guard();
+            }
 
             if (resolved.trialOnly || resolved.needsUnblock) {
                 debugService.log(resolved.trialOnly ? '官方接口只返回试听片段，尝试使用match接口获取完整音频...' : '官方接口无可播放链接，尝试使用match接口兜底...', 'info');
@@ -317,13 +482,14 @@ export function createOnlinePlayback({
             if (!audioInfo || !audioCandidates.length) {
                 throw resolved.error || new Error('NO_URL_FROM_OFFICIAL');
             }
+            logVersion(resolved, '音频地址已获取');
             if (preferStream) {
                 await useStream(resolved, null, prewarmedMedia);
                 return;
             }
             lyricsService.showLyricStatus('加载音频...');
             domService.el.bufferLine.style.setProperty('--buffered', '30%');
-            await playComplete(await downloadComplete(resolved));
+            await playComplete(resolved);
         } catch (e) {
             if (!playbackService.isPlaybackActionCurrent(myPlayToken)) return;
             if (e.message === 'stale' || (e.name === 'AbortError' && !e.timeout)) {

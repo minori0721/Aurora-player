@@ -34,6 +34,13 @@ function fixture(t, length = 30) {
     return { details, queue, auth, playback, prefetch, onlinePlaylist, calls, updates, logs, state };
 }
 
+test('cloud association follows privilege ID rather than response position without another request', async t => {
+    const f = fixture(t);
+    f.state.handler = ids => ({ songs: ids.map(song), privileges: [{ id: 7, cs: false }, { id: 2, cs: true }] });
+    assert.equal((await f.details.getSongDetail(2)).privilege.cs, true);
+    assert.equal(f.calls.length, 1);
+});
+
 test('metadata window counts positions, not missing songs; duplicate/local entries do not extend it', () => {
     const list = [entry(1), entry(2, true), { name: 'local' }, entry(2), entry(3), entry(4), entry(5)];
     assert.deepEqual(planDetailWindow(list, 0, 0), list.slice(1, 6));

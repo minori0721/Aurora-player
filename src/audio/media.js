@@ -1,9 +1,10 @@
 import { readPreference } from '../storage/preferences.js';
 
 // A media element owns its browser buffer. It is not an application audio-file cache.
-export function createMediaTransport(url, { element = document.createElement('audio'), startupMs = 10000, stallMs = 15000 } = {}) {
+export function createMediaTransport(url, { element = document.createElement('audio'), startupMs = 10000, stallMs = 15000, waitForCanPlay = false } = {}) {
     let disposed = false, settled = false, callbacks = {}, source = null;
     let lastProgress = performance.now(), lastPosition = -1, lastBuffered = -1;
+    let playingAt = null, confirmed = false;
     let resolveReady, rejectReady;
     const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     ready.catch(() => {});
@@ -24,29 +25,51 @@ export function createMediaTransport(url, { element = document.createElement('au
         }
         return 0;
     }
+    function markReady() {
+        if (!disposed && !settled) { settled = true; resolveReady(); }
+    }
+    if (waitForCanPlay) listen('canplay', markReady);
     listen('loadedmetadata', () => {
         if (disposed) return;
         lastProgress = performance.now();
-        if (!settled) { settled = true; resolveReady(); }
+        if (!waitForCanPlay || element.readyState >= 3) markReady();
         callbacks.duration?.();
     });
     listen('durationchange', () => { if (!disposed) callbacks.duration?.(); });
-    listen('playing', () => { if (!disposed) { lastProgress = performance.now(); callbacks.state?.('playing'); } });
+    listen('playing', () => {
+        if (disposed) return;
+        lastProgress = performance.now();
+        playingAt = element.currentTime;
+        callbacks.state?.('playing');
+    });
+    listen('timeupdate', () => {
+        if (confirmed || disposed || playingAt === null || element.seeking || element.paused
+            || !(element.currentTime > playingAt)) return;
+        confirmed = true;
+        callbacks.confirmed?.();
+    });
     listen('pause', () => {
         // The browser also queues pause before ended, and a later play may have superseded it.
         if (!disposed && element.paused && !element.ended && !element.error) callbacks.paused?.();
     });
     listen('waiting', () => { if (!disposed) callbacks.state?.('loading'); });
-    listen('seeking', () => { if (!disposed) { lastProgress = performance.now(); callbacks.state?.('loading'); callbacks.seek?.(); } });
+    listen('seeking', () => { if (!disposed) { playingAt = null; lastProgress = performance.now(); callbacks.state?.('loading'); callbacks.seek?.(); } });
     listen('seeked', () => {
         if (disposed) return;
+        if (!element.paused) playingAt = element.currentTime;
         lastProgress = performance.now();
         callbacks.seek?.();
         if (!element.paused) callbacks.state?.(element.readyState >= 3 ? 'playing' : 'loading');
     });
     listen('progress', () => { if (!disposed) callbacks.progress?.(); });
     listen('ended', () => { if (!disposed) callbacks.ended?.(); });
-    listen('error', () => fail(Object.assign(new Error(`流式音频加载失败 (${element.error?.code || 'unknown'})`), { mediaCode: element.error?.code })));
+    listen('error', () => {
+        const mediaCode = element.error?.code;
+        // Chromium may include a signed URL in the message. Keep only its pipeline enum.
+        const reason = element.error?.message?.match(/\b(?:DEMUXER_ERROR|PIPELINE_ERROR|DECODER_ERROR|ERR)_[A-Z0-9_]{1,64}\b/)?.[0];
+        const detail = reason ? ' · ' + reason : '';
+        fail(Object.assign(new Error(`流式音频加载失败 (${mediaCode || 'unknown'})${detail}`), { mediaCode, reason }));
+    });
     const watchdog = setInterval(() => {
         if (disposed) return;
         const now = performance.now();

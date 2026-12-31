@@ -2,6 +2,7 @@
 import { checkAudioSize, completeAudioLimit, createMediaTransport, pcmSizeEstimate, readAudioDuration, readPlaybackPreference } from './media.js';
 import { createMediaSession } from './media-session.js';
 import { savePreference } from '../storage/preferences.js';
+import { canRecover } from './recovery.js';
 
 /** @typedef {'idle' | 'loading' | 'playing' | 'paused' | 'error'} PlaybackStatus */
 /** @param {Partial<Pick<import('../services.js').Services, 'analysis' | 'debug' | 'download' | 'loop' | 'lyrics' | 'listening' | 'prefetch' | 'queue' | 'playbackView'>>} services */
@@ -145,7 +146,7 @@ export function createPlayback({
         }
     }
 
-    function ensureCompleteAudio(reason = '精确播放') {
+    function ensureCompleteAudio(reason = '精确播放', canProbe) {
         if (audioBuffer) return Promise.resolve(audioBuffer);
         if (completePreparation) return completePreparation;
         const resource = onlineResource, token = _currentPlayActionToken;
@@ -154,7 +155,10 @@ export function createPlayback({
         const work = Promise.resolve().then(() => {
             assertPlaybackActionCurrent(token);
             assertPcmBudget(playbackState.duration, 1);
-            return resource.loadComplete({ retry: !!streamSession?.failure });
+            return resource.loadComplete({
+                retry: !!streamSession?.failure, canProbe,
+                pinVersion: !streamSession?.recovering || playbackState.duration > 0
+            });
         }).then(result => {
             assertPlaybackActionCurrent(token);
             if (onlineResource !== resource) throw Object.assign(new Error('stale'), { stale: true });
@@ -174,11 +178,11 @@ export function createPlayback({
         view.showBuffered(100);
     }
 
-    function activateCompleteAudio(reason = '精确播放', offset = null) {
+    function activateCompleteAudio(reason = '精确播放', offset = null, canProbe) {
         if (completeActivation) return completeActivation;
         const token = _currentPlayActionToken;
         const work = (async () => {
-            await ensureCompleteAudio(reason);
+            await ensureCompleteAudio(reason, canProbe);
             assertPlaybackActionCurrent(token);
             const position = offset ?? (streamSession?.media.ended ? 0 : getCurrentTime());
             switchToDecodedAudio();
@@ -192,7 +196,7 @@ export function createPlayback({
     }
 
     async function prepareStream(load, options) {
-        const media = options.media || createMediaTransport(options.url);
+        let media = options.media || createMediaTransport(options.url);
         const session = { media, load, token: load.token, recovering: false, fallbackUsed: false };
         streamSession = session;
         onlineResource = options;
@@ -237,19 +241,64 @@ export function createPlayback({
             session.recovering = true;
             media.pause();
             setPlaybackStatus(playbackWantsPlay ? 'loading' : 'paused');
-            debugService.log(manual ? '重新准备完整音频' : `流式播放失败，尝试完整加载一次: ${error.message}`, 'warn');
-            try { await activateCompleteAudio('流式回退'); }
+            const skip = !manual && !audioBuffer && !completePreparation
+                && (session.triedComplete ? '已尝试完整加载，跳过重复请求' : options.skipComplete?.(error));
+            debugService.log(manual ? '重新准备音频' : `流式播放失败: ${error.message}`, 'warn');
+            try {
+                if (skip) throw new Error(skip);
+                session.triedComplete = true;
+                const canProbe = !manual && options.recoverStream && canRecover(error)
+                    ? () => current() && playbackWantsPlay && !loopStateRequiresPcm()
+                        && !loopService.preparingLoop && !session.waitingForLoop
+                    : undefined;
+                await activateCompleteAudio('流式回退', null, canProbe);
+            }
             catch (failure) {
-                if (!current()) return;
+                const standby = failure.standby;
+                if (standby) failure = new Error('完整加载停滞');
+                if (!current()) { standby?.media.dispose(); return; }
+                debugService.log(standby ? '完整加载停滞，备用音频已就绪' : skip || `完整加载失败: ${failure.message}`, 'warn');
+                const canSwap = () => current() && !audioBuffer && !completePreparation && !loopStateRequiresPcm()
+                    && !loopService.preparingLoop && !session.waitingForLoop;
+                if (options.recoverStream && canSwap() && playbackWantsPlay && canRecover(failure) && canRecover(error)) {
+                    let next;
+                    try {
+                        next = standby || await options.recoverStream(manual);
+                        if (next && canSwap()) {
+                            next.media.connect(actx, gainNode);
+                            const old = media;
+                            media = session.media = next.media;
+                            old.dispose();
+                            session.failure = null;
+                            session.recovering = session.fallbackUsed = false;
+                            media.observe(observers);
+                            syncDuration();
+                            next.commit();
+                            if (!playbackWantsPlay) { media.seek(playbackState.pauseTime); setPlaybackStatus('paused'); }
+                            else if (!isPlaybackLoadCurrent(load)) startAudio(playbackState.pauseTime);
+                            return;
+                        }
+                    } catch (replacementError) {
+                        if (replacementError?.name !== 'AbortError') debugService.log('备用音频准备失败', 'warn');
+                    } finally {
+                        if (next && next.media !== media) next.media.dispose();
+                    }
+                    if (!current()) return;
+                } else standby?.media.dispose();
                 session.failure = failure;
                 session.recovering = false;
-                if (offline && navigator.onLine === false && playbackWantsPlay) waitForNetwork(failure, true);
-                setPlaybackStatus('error', { error: failure.message });
-                debugService.log(`完整加载失败: ${failure.message}`, 'error');
+                if (navigator.onLine === false && playbackWantsPlay) {
+                    waitForNetwork(failure, true);
+                    setPlaybackStatus('loading');
+                } else if (!playbackWantsPlay) setPlaybackStatus('paused');
+                else setPlaybackStatus('error', { error: failure.message });
             }
         };
         session.recover = recover;
-        media.observe({
+        const observers = {
+            confirmed() {
+                if (current() && !session.recovering && !session.failure) options.confirmed?.(session.media.duration);
+            },
             state(status) {
                 if (!current() || session.recovering || !playbackWantsPlay) return;
                 setPlaybackStatus(status);
@@ -267,7 +316,7 @@ export function createPlayback({
             suspended: () => !playbackWantsPlay || actx.state !== 'running',
             error: recover,
             ended() {
-                if (!current() || !playbackWantsPlay || session.recovering) return;
+                if (!current() || !playbackWantsPlay || session.recovering || session.failure || session.pendingError) return;
                 listening?.end(playbackState.duration);
                 playbackState.pauseTime = media.time;
                 if (queueService.playMode === 2 || loopService.preparingLoop) {
@@ -276,18 +325,19 @@ export function createPlayback({
                     else session.waitingForLoop = true;
                 } else queueService.handleNext();
             }
-        });
+        };
+        media.observe(observers);
         try { await media.ready; }
         catch (error) {
             if (!current()) throw Object.assign(new Error('stale'), { stale: true });
             await recover(error);
-            if (!audioBuffer && !session.pendingError && !session.failure) throw error;
-            return;
+            return !session.pendingError && !session.failure;
         }
         assertPlaybackActionCurrent(load.token);
         syncDuration();
         try { media.connect(actx, gainNode); } catch (error) { await recover(error); }
         updateEngineLabel();
+        return !session.pendingError && !session.failure;
     }
 
     function seekAudio(offset) {
@@ -401,7 +451,7 @@ export function createPlayback({
     function finishPlaybackLoad(load, offset = 0) {
         if (!isPlaybackLoadCurrent(load)) return;
         activePlaybackLoad = null;
-        if (streamSession?.failure || playbackState.isPlaying) return;
+        if (streamSession?.failure || streamSession?.pendingError || streamSession?.recovering || playbackState.isPlaying) return;
         if (playbackWantsPlay && !pendingTransportPlay) startAudio(offset);
         else setPlaybackStatus('paused');
     }
@@ -501,7 +551,8 @@ export function createPlayback({
             if (isPlaybackLoadCurrent(load)) load.resume?.();
             else if (streamSession?.failure || streamSession?.pendingError) {
                 const session = streamSession;
-                return session.recover(session.failure || session.pendingError, true).then(() => isPlaybackActionCurrent(token) && !!audioBuffer);
+                return session.recover(session.failure || session.pendingError, true).then(() => isPlaybackActionCurrent(token)
+                    && (!!audioBuffer || streamSession === session && !session.failure && !session.pendingError));
             } else if (audioBuffer || streamSession) startAudio(playbackState.pauseTime);
             return true;
         }).finally(() => {

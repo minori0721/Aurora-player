@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createResolver } from '../src/netease/audio-url.js';
 import { createCache } from '../src/storage/cache.js';
 import { createTransfer } from '../src/audio/transfer.js';
+import { createRecovery } from '../src/audio/recovery.js';
 import { createMemoryIndexedDb } from './helpers/indexeddb.mjs';
 import { MATCH_SOURCE_ORDERS } from '../src/netease/match-sources.js';
 
@@ -11,6 +12,44 @@ const response = (data, status = 200, headers = {}) => new Response(JSON.stringi
 const good = () => response({ code: 200, data: 'https://cdn.test/full.flac' });
 const idle = { priority: 'idle' };
 const manual = { priority: 'normal' };
+
+test('cloud evidence is scoped to a song and account; a weak association alone never confirms the file', t => {
+    const f = fixture(t);
+    const file = { url: 'https://cdn.test/file.flac', md5: 'c'.repeat(32) };
+    for (const song of [{ pc: {} }, { privilege: { cs: true } }]) {
+        assert.equal(f.resolver.origin(1, file, song), 'possible');
+    }
+    assert.equal(f.resolver.origin(1, file, null, true), 'possible');
+    f.resolver.rememberStandardDownload(1, { ...file, url: 'https://m803.music.126.net/privatecloud-audio-public/file.flac' });
+    assert.equal(f.resolver.origin(1, file), 'confirmed');
+    assert.equal(f.resolver.origin(2, file), 'unknown');
+    f.auth.authGeneration++;
+    assert.equal(f.resolver.origin(1, file), 'unknown');
+    assert.equal(f.calls.length, 0);
+});
+
+test('short replay history needs actual success and never stores decoded data or crosses playback modes', t => {
+    const f = fixture(t);
+    const history = f.resolver.playbackHistory(1, 'lossless', true);
+    const broken = { audioInfo: { url: 'bad' } };
+    const backup = { audioInfo: { url: 'good' }, candidates: ['good'], ab: new ArrayBuffer(4) };
+    history.failed(broken);
+    assert.ok(!history.replay(broken));
+    history.failed({ audioInfo: { url: 'bad-second' } });
+    history.confirmed(backup);
+    const replay = f.resolver.playbackHistory(1, 'lossless', true).replay(broken);
+    assert.equal(replay.audioInfo.url, 'good');
+    assert.equal(replay.ab, undefined);
+    assert.ok(!history.replay(backup));
+    assert.ok(!f.resolver.playbackHistory(1, 'standard', true).replay(broken));
+    assert.ok(!f.resolver.playbackHistory(1, 'lossless', false).replay(broken));
+    f.state.now += 30001;
+    assert.ok(!history.replay(broken));
+    history.failed(broken);
+    history.confirmed(backup);
+    f.resolver.clearNeteaseResolvedAudioCache();
+    assert.ok(!history.replay(broken));
+});
 
 test('source profiles separate playback, lossless and Hi-Res with bounded preferred candidates', t => {
     const f = fixture(t);
@@ -129,6 +168,182 @@ function fixture(t) {
     return { auth, cache, calls, indexedDB, invalidations, resolver, state, match, resolve,
         get matchCalls() { return calls.filter(call => call.url.pathname === '/song/url/match'); } };
 }
+
+const cloudFile = { id: 1, type: 'flac', sr: 192000, time: 230026, md5: 'a'.repeat(32),
+    url: 'https://m803.music.126.net/jd-musicrep-privatecloud-audio-public/file.flac' };
+const standard = { id: 1, type: 'mp3', br: 128000, time: 230000, md5: 'b'.repeat(32), url: 'https://cdn.test/song.mp3' };
+
+const bigCloud = { audioInfo: { ...cloudFile, size: 164707677 }, candidates: [cloudFile.url] };
+const highMp3 = { ...standard, br: 320000, size: 9200000, md5: 'c'.repeat(32), url: 'https://cdn.test/high.mp3' };
+const version = audioInfo => ({ audioInfo, candidates: [audioInfo.url] });
+
+for (const status of [408, 502, 503, 504, 404, 429, 500]) {
+    test('real match lookup preserves early recovery semantics for HTTP ' + status, async t => {
+        const f = fixture(t), signal = new AbortController().signal;
+        const original = version(standard);
+        f.state.handler = () => {
+            if (f.calls.length === 1) return response({}, status);
+            if (f.calls.length === 2) return response({ code: 200, data: null });
+            return good();
+        };
+        const recover = createRecovery({ original, signal, transfer: createTransfer(), guard() {}, log() {},
+            lookup: (step, child) => f.resolver.alternativeAudio(1, original, 'standard', step, child) });
+        const early = recover(() => assert.fail(), signal);
+        if (status === 429) await assert.rejects(early, { status });
+        else assert.equal(await early, null);
+        const retry = [408, 502, 503, 504].includes(status);
+        assert.equal(!!await recover(candidate => candidate), retry);
+        assert.equal(f.matchCalls.length, retry ? 3 : status === 429 ? 1 : 2);
+        if (retry) assert.equal(f.matchCalls[0].url.href, f.matchCalls[2].url.href);
+    });
+}
+
+test('a smaller complete MP3 from the existing lookup beats oversized cloud audio, but never undershoots', async t => {
+    const f = fixture(t), signal = new AbortController().signal;
+    f.state.handler = url => response({ code: 200, data: [url.searchParams.get('level') === 'standard' ? highMp3 : standard] });
+    const next = await f.resolver.preferRequestedLevel(1, bigCloud, 'standard', signal);
+    assert.equal(next.audioInfo.url, highMp3.url);
+    assert.equal(next.backup, bigCloud);
+    assert.equal(next.versionLevel, 'standard');
+    assert.deepEqual(await f.resolver.lyricSampleSource(1, next, signal), { url: highMp3.url });
+    const unchanged = await f.resolver.preferRequestedLevel(1, bigCloud, 'exhigh', signal);
+    assert.equal(unchanged.audioInfo, bigCloud.audioInfo);
+    assert.ok(unchanged.guestChecked);
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.matchCalls.length, 0);
+});
+
+test('clearing the cache during a cloud lookup discards the old response', async t => {
+    const f = fixture(t);
+    f.state.handler = () => {
+        f.resolver.clearNeteaseResolvedAudioCache();
+        return response({ code: 200, data: [standard] });
+    };
+    const next = await f.resolver.preferRequestedLevel(1, bigCloud, 'standard', new AbortController().signal);
+    assert.equal(next, bigCloud);
+    assert.equal(f.calls.length, 1);
+});
+
+test('only verified exact hits skip the foreground lookup; warm choices keep the cloud backup', async t => {
+    const f = fixture(t), signal = new AbortController().signal;
+    const history = f.resolver.playbackHistory(1, 'standard', true);
+    const peek = () => f.resolver.verifiedVersion(1, bigCloud, 'standard', true);
+    f.resolver.rememberStandardDownload(1, standard);
+    assert.equal(peek(), null);
+    history.confirmed(version(highMp3), 230);
+    assert.equal(peek().audioInfo.br, 320000);
+    assert.equal(peek().backup, bigCloud);
+    assert.equal(f.resolver.verifiedVersion(1, bigCloud, 'standard', true, true), null);
+    f.state.handler = () => response({ code: 200, data: [standard] });
+    const exact = await f.resolver.preferRequestedLevel(1, bigCloud, 'standard', signal);
+    assert.equal(exact.audioInfo.url, standard.url);
+    assert.equal(peek().audioInfo.br, 320000);
+    history.confirmed({ ...exact, ab: new ArrayBuffer(100) }, 230);
+    assert.equal(peek().ab, undefined);
+    assert.equal(f.resolver.verifiedVersion(1, bigCloud, 'standard', false), null);
+    assert.equal(f.resolver.verifiedVersion(1, bigCloud, 'standard', true, true).audioInfo.br, 128000);
+    f.state.now += 29000;
+    const reused = await f.resolver.preferRequestedLevel(1, bigCloud, 'standard', signal);
+    assert.equal(reused.verifiedUntil, peek().verifiedUntil);
+    history.confirmed(reused, 230);
+    assert.equal(f.calls.length, 1);
+    f.state.now += 1001;
+    assert.equal(peek(), null);
+});
+
+test('no speculative API request or reuse after failure, account changes or invalidation', t => {
+    const f = fixture(t), peek = () => f.resolver.verifiedVersion(1, bigCloud, 'standard', true);
+    const history = f.resolver.playbackHistory(1, 'standard', true);
+    history.confirmed(version(standard), 230);
+    assert.ok(peek());
+    history.failed(version(standard));
+    assert.equal(peek(), null);
+    history.confirmed(version(highMp3), 230);
+    assert.ok(peek());
+    f.resolver.clearNeteaseResolvedAudioCache();
+    history.confirmed(version(standard), 230);
+    assert.equal(peek(), null);
+    f.resolver.playbackHistory(1, 'standard', true).confirmed(version(standard), 230);
+    assert.ok(peek());
+    f.auth.authGeneration++;
+    assert.equal(peek(), null);
+    assert.equal(f.calls.length, 0);
+});
+
+test('invalid, too large, wrong song, trial or unmeasured match versions cannot become warm choices', t => {
+    const f = fixture(t), history = f.resolver.playbackHistory(1, 'standard', true);
+    const peek = () => f.resolver.verifiedVersion(1, bigCloud, 'standard', true);
+    for (const info of [{ ...standard, freeTrialInfo: {} }, { ...standard, code: 403 }, { ...standard, id: 2 },
+        { ...standard, time: 50000 }, { ...highMp3, size: 100000000 }, { ...standard, md5: cloudFile.md5 }]) {
+        history.confirmed(version(info), 230);
+        assert.equal(peek(), null);
+    }
+    const match = { ...version({ id: 1, url: standard.url, type: 'mp3' }), usedMatch: true, matchSource: 'mock' };
+    history.confirmed(match, 230);
+    history.confirmed(match, 230, { mode: 'VBR', bitrateKbps: 128 });
+    history.confirmed(match, 30, { mode: 'CBR', bitrateKbps: 128 });
+    assert.equal(peek(), null);
+    history.confirmed(match, 230, { mode: 'CBR', bitrateKbps: 128 });
+    assert.equal(peek().matchSource, 'mock');
+    assert.equal(peek().audioInfo.br, 128000);
+    assert.equal(f.calls.length, 0);
+});
+
+test('near cache only wins when the response cannot improve it; no reuse after cancellation', async t => {
+    const f = fixture(t);
+    f.resolver.playbackHistory(1, 'standard', true).confirmed(version(highMp3), 230);
+    f.state.handler = () => response({ code: 200, data: [{ ...standard, freeTrialInfo: {} }] });
+    const next = await f.resolver.preferRequestedLevel(1, bigCloud, 'standard', new AbortController().signal);
+    assert.equal(next.audioInfo.url, highMp3.url);
+    assert.equal(f.calls.length, 1);
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(f.resolver.preferRequestedLevel(1, bigCloud, 'higher', controller.signal), { name: 'AbortError' });
+});
+
+test('guest version only replaces a mismatched cloud file; refresh and cache stay account-isolated', async t => {
+    const f = fixture(t), signal = new AbortController().signal;
+    f.auth.neteaseQuality = 'standard';
+    f.state.handler = (url, options) => response({ code: 200, data: [
+        JSON.parse(options.body).cookie === f.auth.neteaseCookie ? cloudFile : standard
+    ] });
+    const original = await f.resolve();
+    assert.equal(await f.resolver.preferRequestedLevel(1, original, 'hires', signal), original);
+    const next = await f.resolver.preferRequestedLevel(1, original, 'standard', signal);
+    assert.equal(next.audioInfo.md5, standard.md5);
+    assert.equal(next.backup, original);
+    assert.equal((await f.resolve()).audioInfo.md5, cloudFile.md5);
+    assert.equal((await f.resolver.refreshVersion(1, next, signal)).audioInfo.md5, standard.md5);
+    assert.equal(f.calls.length, 3);
+    for (const { options } of f.calls.slice(1)) {
+        assert.equal(options.credentials, 'omit');
+        assert.equal(JSON.parse(options.body).cookie, 'os=pc');
+    }
+    f.state.handler = () => response({ code: 200, data: [{ ...standard, url: standard.url + '?changed', md5: 'c'.repeat(32) }] });
+    await assert.rejects(f.resolver.refreshVersion(1, next, signal), /失效/);
+});
+
+for (const invalid of [cloudFile, { ...standard, id: 2 }, { ...standard, time: 30000 },
+    { ...standard, freeTrialInfo: {} }, { ...standard, url: 'https://cdn.test/musicrep-ts/clip.mp3' }]) {
+    test('discard unrelated or incomplete guest response: ' + invalid.url + '/' + invalid.id + '/' + invalid.time + '/' + !!invalid.freeTrialInfo, async t => {
+        const f = fixture(t), signal = new AbortController().signal;
+        f.state.handler = () => response({ code: 200, data: invalid });
+        assert.equal(await f.resolver.guestDownload(1, 'standard', { signal }), null);
+        assert.equal(f.calls.length, 1);
+    });
+}
+
+test('alignment skips known identical cloud bytes, but not a later account', async t => {
+    const f = fixture(t), signal = new AbortController().signal;
+    const original = { audioInfo: cloudFile, candidates: [cloudFile.url] };
+    f.resolver.rememberStandardDownload(1, cloudFile);
+    assert.equal(await f.resolver.lyricSampleSource(1, original, signal), null);
+    assert.equal(f.calls.length, 0);
+    f.auth.authGeneration++;
+    f.state.handler = () => response({ code: 200, data: [standard] });
+    assert.equal((await f.resolver.lyricSampleSource(1, original, signal)).url, standard.url);
+    assert.equal(f.calls.length, 1);
+});
 
 test('official requests retain account isolation while match GETs never carry credentials', async t => {
     const f = fixture(t), result = await f.resolve();
