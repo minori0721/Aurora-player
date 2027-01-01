@@ -1,4 +1,16 @@
-import { buildLyricTimeline } from './timeline.js';
+import { buildLyricTimeline, isCredit } from './timeline.js';
+
+export function instrumentalCredits(original, translated, roman) {
+    if (translated.length || roman.length) return null;
+    const credits = [];
+    let marker = false;
+    for (const line of original) {
+        if (isCredit(line.txt)) credits.push(line);
+        else if (!marker && line.txt.replace(/[\s，,。.!！]/gu, '') === '纯音乐请欣赏') marker = true;
+        else return null;
+    }
+    return marker ? credits : null;
+}
 
 function parseJsonLyricLine(line) {
     if (!line || line[0] !== '{') return null;

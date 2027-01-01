@@ -1,6 +1,6 @@
 {
   "name": "aurora-player",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -12,6 +12,7 @@
     "build:cloudflare": "node scripts/build.mjs --cloudflare",
     "test": "node --test \"tests/*.test.mjs\"",
     "bench:loop": "node scripts/loop-benchmark/run.mjs",
+    "bench:lyrics": "node scripts/lyrics-benchmark.mjs",
     "check": "node scripts/check.mjs && npm run typecheck",
     "typecheck": "tsc --noEmit",
     "sources:check": "node scripts/check-match-sources.mjs",

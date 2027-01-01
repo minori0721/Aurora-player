@@ -1,6 +1,6 @@
 # <img src="src/assets/aurora.svg" width="44" height="44" align="middle" alt=""> Aurora Player（极光播放器）
 
-**当前版本：v0.1.25**
+**当前版本：v0.1.26**
 
 在线体验：[music.moerika.com](https://music.moerika.com/) · [备用站点](https://player.minori0721.dpdns.org/)
 
@@ -79,6 +79,8 @@ npm run check
 npm test
 npm run build
 ```
+
+改动歌词对齐逻辑后，可另跑 `npm run bench:lyrics`。它用 384 个合成用例检查句尾补全和误合并，无需歌曲文件或网络。
 
 自动化测试覆盖播放状态、临时队列与原列表续播、系统媒体控制、流式与完整加载衔接、预取与超时、标签解析、歌词、循环分析、导入与恢复、歌曲收藏、云盘任务、账号与导航、封面加载、背景及单文件构建。
 

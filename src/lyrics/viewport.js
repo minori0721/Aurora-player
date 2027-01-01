@@ -505,9 +505,11 @@ export function createLyricViewport(viewport, { content, returnButton, timeHint,
         reset, relayout(smooth = false) { refreshWrapping = true; relayout(smooth); }, syncPlayback, returnToCurrent,
         setLines,
         anticipate(index) {
-            if (disposed || selecting || returning || browsing || blocked() || reduced.matches || !isPlaying() || active < 0 || index !== active + 1
+            if (disposed || selecting || returning || browsing || blocked() || reduced.matches || !isPlaying() || active < 0 || index <= active
                 || !Number.isFinite(centers[index])) return false;
             if (anticipated === index) return true;
+            // Passive rows can separate two consecutive cues. Never start an instant jump early.
+            if (index > active + 1 && Math.abs(centers[index] - followPoint - top()) >= height() * 3) return false;
             anticipated = index;
             if (wrapping.layout(lines[index]) || layoutFrame || geometryChanged(active) || geometryChanged(index)) relayout(true);
             else align();

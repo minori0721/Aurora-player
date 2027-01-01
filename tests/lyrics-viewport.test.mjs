@@ -693,6 +693,25 @@ test('15ms anticipation continues the same scroll when the real cue arrives', ()
     f.view.dispose();
 });
 
+test('anticipation crosses passive rows but never jumps several screens early', () => {
+    for (const desktop of [true, false]) {
+        const f = fixture({ reduced: false, desktop });
+        const initial = f.viewport.scrollTop;
+        for (const index of [1, 2, 19, 20]) assert.equal(f.view.anticipate(index), false);
+        assert.equal(f.viewport.scrollTop, initial);
+        assert.equal(f.view.anticipate(5), true);
+        f.tick(15);
+        const early = f.viewport.scrollTop;
+        assert.ok(early > initial && early < initial + 180);
+        f.view.setActive(5);
+        assert.equal(f.viewport.scrollTop, early);
+        f.tick(385);
+        assert.equal(f.viewport.scrollTop, initial + 180);
+        assert.equal(f.frames.size, 0);
+        f.view.dispose();
+    }
+});
+
 test('viewport shares the anticipated scroll deadline with actual-cue zoom and leaves no finish callback', () => {
     const f = fixture({ reduced: false, withVisuals: true });
     const first = f.lines[2].querySelector('.lyric-visual'), second = f.lines[3].querySelector('.lyric-visual');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLyricTimeline } from '../src/lyrics/timeline.js';
+import { buildLyricTimeline, playbackCues } from '../src/lyrics/timeline.js';
 import { createLyricTimeLookup, parseYrc, selectNeteaseLyricTracks } from '../src/lyrics/parser.js';
 
 const line = (t, txt) => ({ t, txt });
@@ -10,6 +10,168 @@ const freeze = value => {
     if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
     return value;
 };
+
+test('zero-duration closing asides use a static run without changing word or subtitle data', () => {
+    for (const tail of [['（', '甲', '乙', '丙', '）'], [' (', 'echo', ')'], ['（补充）']]) {
+        const yrc = freeze(parseYrc('[1000,2100](1000,2100,0)body' +
+            tail.map(txt => '(3100,0,0)' + txt).join('') + '\n[3100,500](3100,500,0)next'));
+        const txt = 'body' + tail.join('');
+        const result = buildLyricTimeline([line(1, txt), line(3.1, 'next')], [line(1, 'subtitle')], [line(1, 'reading')], yrc);
+        assert.deepEqual(result.rows[0].runs, [{ words: [yrc[0].words[0]] }, { text: tail.join(''), aside: true }]);
+        assert.equal(result.rows[0].txt, txt);
+        assert.deepEqual(result.translated, [line(1, 'subtitle')]);
+        assert.deepEqual(result.roman, [line(1, 'reading')]);
+        assert.deepEqual(tuples(result.syncRows), tuples(yrc));
+        assert.deepEqual(tuples(result.wordLyrics), tuples(yrc));
+        assert.deepEqual(playbackCues(result.rows).map(c => c.t), [1, 3.1]);
+    }
+});
+
+test('independent, mixed, non-final and unpaired zero-duration words keep their original runs', () => {
+    for (const tail of [
+        '(2000,0,0)（(2000,0,0)甲(2000,20,0)）',
+        '(2000,0,0)((2000,200,0)word(2200,0,0))',
+        '(2000,0,0)（(2010,0,0)甲）', '(2300,0,0)(later)',
+        '(2000,0,0)（甲）(2000,500,0)more', '(2000,0,0)（甲)', '(2000,0,0)end',
+    ]) {
+        const yrc = freeze(parseYrc('[1000,1500](1000,1000,0)body' + tail));
+        const result = buildLyricTimeline([], [], [], yrc);
+        assert.deepEqual(result.rows[0].runs, [{ words: yrc[0].words }]);
+    }
+});
+
+test('only playback cues skip overlapping plain fragments and performance credits', () => {
+    const p = [line(0, '作曲：A'), line(5.088, 'alternate'), line(6, '鼓：B'), line(9, '吉他: C'), line(11, 'plain')];
+    const rows = freeze([p[0], words(5, 'first', 3000), p[1], p[2], words(7, 'next'), p[3], p[4]]);
+    assert.deepEqual(playbackCues(rows), [0, 1, 4, 6].map(index => ({ index, t: rows[index].t })));
+    assert.deepEqual(playbackCues(p).map(cue => cue.t), p.map(r => r.t));
+    const mixed = [words(1, 'first', 2000), line(2.9, 'continuation'), words(5, 'last')];
+    assert.equal(playbackCues(mixed)[1].t, 3);
+    assert.equal(mixed[1].t, 2.9);
+});
+
+function repeat(t, dur, txt = '甲乙丙丁') {
+    return { t, txt, words: [...txt].map((txt, i) => ({ txt, start: t * 1000 + i * dur, dur })) };
+}
+
+test('a stretched repeat changes only the display cue, including when the references follow it', () => {
+    const timed = freeze([repeat(1, 3000), repeat(16, 900), repeat(21, 1100)]);
+    const plain = timed.map(q => line(q.t, q.txt));
+    const result = buildLyricTimeline(plain, [line(1, 'sub')], [line(1, 'reading')], timed);
+    const cues = playbackCues(freeze(result.rows));
+    assert.deepEqual(cues, [{ index: 0, t: 1, lineOnly: true }, { index: 1, t: 16 }, { index: 2, t: 21 }]);
+    assert.deepEqual(tuples(result.syncRows), tuples(timed));
+    assert.deepEqual(tuples(result.wordLyrics), tuples(timed));
+    assert.equal(result.rows[0].translation, 'sub');
+    assert.equal(result.rows[0].roman, 'reading');
+});
+
+test('whole-line fallback requires full, stable, independent repeats and mechanically long timing', () => {
+    const a = repeat(1, 1000), b = repeat(6, 1000), long = repeat(20, 3000);
+    const uneven = repeat(20, 3000);
+    uneven.words[3].dur += 3;
+    for (const rows of [
+        [a, long], [a, repeat(2, 1000), long], [a, repeat(18, 1000), long],
+        [a, repeat(6, 250), long], [a, b, repeat(20, 2999)], [a, b, uneven],
+        [repeat(1, 500), repeat(6, 500), repeat(20, 2400)],
+        [a, b, repeat(20, 3000, '甲乙丙戊')], [a, b, repeat(20, 3000, '前甲乙丙丁')],
+        [a, b, { ...long, words: long.words.map((w,i) => i === 3 ? { ...w, txt: '～' } : w) }],
+        ...['啊～啊～', '作曲：甲乙', '纯音乐间奏'].map(txt => [repeat(1, 500, txt), repeat(6, 500, txt), repeat(20, 3000, txt)]),
+    ]) assert.ok(playbackCues(freeze(rows)).every(c => !c.lineOnly));
+});
+
+test('a long reference outlier does not erase the stable majority, but mixed tempi stay timed', () => {
+    const base = [repeat(0, 800), repeat(5, 800), repeat(10, 1800)];
+    const target = repeat(40, 4000);
+    assert.ok(playbackCues([...base, target]).at(-1).lineOnly);
+    assert.ok(!playbackCues([...base, repeat(20, 2000), target]).at(-1).lineOnly);
+});
+
+test('a long punctuation prefix delays display only with corroborating ordinary text', () => {
+    const w = freeze([words(1, 'before example'), { t: 5, words: [
+        { txt: '「', start: 5000, dur: 40000 }, { txt: 'actual text', start: 45000, dur: 500 }] },
+    words(50, 'after example')]);
+    const run = t => buildLyricTimeline([line(1, 'before example'), line(t, 'actual text'), line(50, 'after example')],
+        [line(t, 'subtitle')], [], w);
+    const result = run(45.1);
+    assert.equal(result.rows[1].t, 45);
+    assert.equal(result.rows[1].translation, 'subtitle');
+    assert.equal(result.syncRows[1].t, 5);
+    assert.deepEqual(tuples(result.rows), tuples(w));
+    assert.equal(run(39).rows[1].t, 5);
+    assert.equal(buildLyricTimeline([], [], [], w).rows[1].t, 5);
+    const intro = [line(5, '作词：A'), line(7, '作曲：B'), line(45, 'actual text'), line(50, 'after example')];
+    const opening = buildLyricTimeline(intro, [], [], w.slice(1));
+    assert.deepEqual(opening.rows.map(r => r.t), [7, 45, 50]);
+    assert.deepEqual(opening.rows[1].info, ['作词：A']);
+    assert.deepEqual(opening.syncRows.map(r => r.t), [5, 7, 50]);
+    intro[1] = line(7, 'other line');
+    assert.equal(buildLyricTimeline(intro, [], [], w.slice(1)).rows[0].t, 5);
+});
+
+test('two ordinary fragments can complete a native line at a verified word boundary', () => {
+    const middle = { t: 10, words: [{ txt: 'first part', start: 10000, dur: 3000 },
+        { txt: ' second', start: 13000, dur: 3000 }] };
+    const run = (time, native = {}, next = 'following') => buildLyricTimeline(
+        [line(10.09, 'first part'), line(time, 'second WOO...')],
+        [line(10.09, 'one'), line(time, 'two')], [line(10.09, 'read'), line(time, 'more')],
+        freeze([{ ...middle, ...native }, words(16, next)]));
+    const result = run(13.05);
+    assert.deepEqual(result.rows.map(r => r.txt), ['first part second WOO...', 'following']);
+    assert.equal(result.rows[0].translation, 'one two');
+    assert.equal(result.rows[0].roman, 'read more');
+    assert.equal(result.rows[0].runs.at(-1).aside, true);
+    assert.deepEqual(tuples(result.rows), tuples(result.syncRows));
+    assert.deepEqual(result.syncRows.map(r => r.t), [10, 10.09, 13.05, 16]);
+    for (const other of [run(11), run(13, { translation: 'conflict' }), run(13, {}, 'woo')]) {
+        assert.equal(other.rows, other.syncRows);
+    }
+});
+
+test('display-only asides preserve the pre-merge correction fingerprint and native words', () => {
+    const a = 'control A', b = 'control B', body = 'ABCDEF';
+    for (const suffix of [' (xy)', '（附加说明超过正文长度）']) {
+        const w = freeze([words(1, a), words(5.2, body), words(9, b)]);
+        const p = freeze([line(1, a), line(5, 'ABC,DEF' + suffix), line(9, b)]);
+        const result = buildLyricTimeline(p, [line(5, 'translation')], [line(5, 'reading')], w);
+        const row = result.rows[1];
+        assert.deepEqual(result.original, [p[0], line(5.2, body + suffix), p[2]]);
+        assert.deepEqual(result.translated, [line(5.2, 'translation')]);
+        assert.deepEqual(result.roman, [line(5.2, 'reading')]);
+        assert.deepEqual(row.runs, [{ words: w[1].words }, { text: suffix, aside: true }]);
+        assert.equal(row.words[0], w[1].words[0]);
+        assert.deepEqual(tuples(result.syncRows), tuples(w));
+        assert.deepEqual(result.syncRows.map(r => line(r.t, r.txt)),
+            [p[0], ...(suffix.startsWith(' ') ? [] : [p[1]]), line(5.2, body), p[2]]);
+    }
+});
+
+test('a single aside cannot disrupt distant occurrences of the same chorus', () => {
+    const labels = ['repeated label', 'adjacent left', 'first sample', 'repeated label',
+        'adjacent right', 'second sample', 'repeated label'];
+    const p = labels.map((txt, i) => line(i * 10 + 1, txt));
+    const w = labels.map((txt, i) => words(i * 10 + (i === 0 || i === 6 ? 7 : 1.2), txt));
+    const subtitles = p.map((row, i) => line(row.t, 'translation ' + i));
+    const baseline = buildLyricTimeline(p, subtitles, [], w);
+    p[3] = line(31, 'repeated label(details from another source)');
+    const revised = buildLyricTimeline(p, subtitles, [], w);
+    assert.deepEqual(revised.original, baseline.original.map((row, i) => i === 3 ? line(row.t, p[3].txt) : row));
+    assert.deepEqual(revised.translated, baseline.translated);
+    assert.deepEqual(tuples(revised.rows), tuples(w));
+});
+
+test('do not add a second aside to grouped, repeated or unsupported word cues', () => {
+    const body = 'TEST', suffix = '(extra note)', p = [line(1, 'control A'), line(5, body + suffix), line(9, 'control B')];
+    for (const middle of [[words(5, body), words(6, 'extra note')], [words(5.2, body), words(5.5, body)],
+        [words(7, body)], [words(5.2, body), words(6, 'extra note!')]]) {
+        const w = [words(1, 'control A'), ...middle, words(9, 'control B')];
+        const result = buildLyricTimeline(p, [], [], w);
+        assert.equal(result.rows, result.syncRows);
+        assert.deepEqual(tuples(result.rows), tuples(w));
+    }
+    const alone = buildLyricTimeline([p[1]], [], [], [words(5.2, body)]);
+    assert.equal(alone.rows, alone.syncRows);
+});
 
 test('close cues use their exact original/subtitle instead of the previous row within 50ms', () => {
     const original = [.77, .83, .84].map((t, i) => line(t, `phrase ${i}`));

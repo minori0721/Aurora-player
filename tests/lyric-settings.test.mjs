@@ -22,7 +22,7 @@ class LyricElement extends FakeElement {
     remove() { this.parentElement?.removeChild(this); super.remove(); }
 }
 
-function fixture(t, preference = 'original') {
+function fixture(t, preference = 'original', getCurrentTime = () => 0) {
     const { host } = createHost(), previous = new Map();
     host.document.createElement = () => new LyricElement();
     host.document.createTextNode = text => Object.assign(new LyricElement(), { textContent: text });
@@ -44,7 +44,7 @@ function fixture(t, preference = 'original') {
     const requests = [], pending = [];
     const lyrics = createLyrics({
         dom: { el: { lyricBox: box, artist, title: new FakeElement() }, cloudLyricsSwitches: [cloud, desktop], lyricModeInputs: inputs, lyricToggleBtn: toggle },
-        playback: { getCurrentTime: () => 0, playbackState: { duration: 120, isPlaying: false } }, metadata: {}, debug: { log() {} },
+        playback: { getCurrentTime, playbackState: { duration: 120, isPlaying: false } }, metadata: {}, debug: { log() {} },
         api: { buildApiUrl: path => `https://fixture.invalid${path}` },
         cache: { cachedFetchJson(url, options) { requests.push({ url, options }); return new Promise((resolve, reject) => pending.push(Object.assign(resolve, { reject }))); } }
     });
@@ -133,6 +133,97 @@ test('direct mode selection replaces only subtitles, preserving original and tim
     assert.equal(f.lyrics.setLyricDisplayMode('original'), true);
     assert.equal(first.querySelector('.lyric-translation'), null);
     assert.equal(first.querySelector('.yrc-char'), word);
+});
+
+test('a static trailing YRC aside survives mode changes and leaves timed spans intact', t => {
+    const f = fixture(t, 'both');
+    const words = [{ txt: 'sample', start: 1000, dur: 1000 },
+        ...['（', 'echo', '）'].map(txt => ({ txt, start: 2000, dur: 0 }))];
+    f.lyrics.parseAndRenderLyrics('[00:01.00]sample（echo）', 'test', '[00:01.00]translation',
+        '[00:01.00]reading', [{ t: 1, words }, { t: 2, words: [{ txt: 'next', start: 2000, dur: 500 }] }]);
+    const [first, next] = f.box.children;
+    const phrase = first.querySelector('.lyric-phrase');
+    assert.equal(phrase.textContent, '（echo）');
+    assert.equal(first.querySelectorAll('.yrc-char').length, 1);
+    assert.equal(first.querySelector('.yrc-char').textContent, 'sample');
+    assert.equal(first.querySelector('.lyric-translation').textContent, 'translation');
+    f.lyrics.setLyricDisplayMode('roma');
+    assert.equal(first.querySelector('.lyric-translation').textContent, 'reading');
+    assert.equal(first.querySelector('.lyric-phrase'), phrase);
+    f.lyrics.refreshLyricHighlightAndCenter(true, 1.999);
+    assert.ok(first.classList.contains('active'));
+    f.lyrics.refreshLyricHighlightAndCenter(false, 2);
+    assert.ok(next.classList.contains('active'));
+});
+
+test('whole-line fallback preserves repeated word rows, subtitles and transitions past passive text', t => {
+    const f = fixture(t, 'both');
+    const timed = [1, 5, 9, 23].map(t => {
+        const dur = t === 9 ? 3000 : 750;
+        return { t, words: [...'甲乙丙丁'].map((txt, j) => ({ txt, start: t * 1000 + j * dur, dur })) };
+    });
+    f.lyrics.parseAndRenderLyrics('[00:01.00]甲乙丙丁\n[00:05.00]甲乙丙丁\n[00:09.00]甲乙丙丁\n[00:12.00]alternate\n[00:23.00]甲乙丙丁',
+        'test', '[00:09.00]translation', '[00:09.00]reading', timed);
+    const [first, second, long, passive, last] = f.box.children;
+    for (const line of [first, second, last]) assert.equal(line.querySelectorAll('.yrc-char').length, 4);
+    assert.equal(long.querySelector('.yrc-char'), null);
+    assert.equal(long.querySelector('.lyric-original').textContent, '甲乙丙丁');
+    assert.equal(long.querySelector('.lyric-translation').textContent, 'translation');
+    assert.equal(Number(long.dataset.lyricTime), 9);
+    f.lyrics.refreshLyricHighlightAndCenter(true, 12.1);
+    assert.ok(long.classList.contains('active'));
+    assert.ok(!passive.classList.contains('active'));
+    assert.equal(f.lyrics.getNextLyricTime(), 23);
+    f.lyrics.setLyricDisplayMode('roma');
+    assert.equal(long.querySelector('.lyric-translation').textContent, 'reading');
+    f.lyrics.refreshLyricHighlightAndCenter(false, 23);
+    assert.ok(last.classList.contains('active'));
+    f.lyrics.refreshLyricHighlightAndCenter(true, 5);
+    assert.ok(second.classList.contains('active'));
+});
+
+test('passive rows remain readable and do not steal word highlighting during playback or seek', t => {
+    const f = fixture(t, 'both');
+    const w = [1, 6].map(t => ({ t, words: [{ txt: 'native ' + t, start: t * 1000, dur: 3000 }] }));
+    f.lyrics.parseAndRenderLyrics('[00:01.09]alternative\n[00:04.50]吉他：A', 'test',
+        '[00:01.09]translation', '[00:01.09]reading', w);
+    const [first, plain, credit, last] = f.box.children;
+    assert.equal(plain.querySelector('.lyric-translation').textContent, 'translation');
+    assert.ok(credit);
+    assert.equal(f.lyrics.getNextLyricTime(), 6);
+    f.lyrics.refreshLyricHighlightAndCenter(false, 1.5);
+    assert.ok(first.classList.contains('active'));
+    f.lyrics.refreshLyricHighlightAndCenter(true, 6.5);
+    assert.ok(last.classList.contains('active'));
+    f.lyrics.setLyricDisplayMode('roma');
+    assert.equal(plain.querySelector('.lyric-translation').textContent, 'reading');
+    f.lyrics.refreshLyricHighlightAndCenter(true, 2);
+    assert.ok(first.classList.contains('active'));
+    assert.equal(f.lyrics.getNextLyricTime(), 6);
+});
+
+test('a delayed LRC cue uses the same time for browsing, seeking and highlighting', t => {
+    let time = 0;
+    const f = fixture(t, 'both', () => time);
+    const words = [{ t: 68.13, words: [{ txt: 'first', start: 68130, dur: 2520 }] },
+        { t: 75.81, words: [{ txt: 'next', start: 75810, dur: 500 }] }];
+    f.lyrics.parseAndRenderLyrics('[01:08.678]passive\n[01:10.281]continued', 'test',
+        '[01:10.281]translation', '[01:10.281]reading', words);
+    const [first, passive, delayed, next] = f.box.children;
+    assert.equal(Number(passive.dataset.time), 68.678);
+    assert.equal(Number(delayed.dataset.time), 70.65);
+    assert.equal(Number(delayed.dataset.lyricTime), 70.65);
+    assert.equal(Number(next.dataset.time), 75.81);
+    assert.equal(f.lyrics.originalLyricsArr.find(r => r.txt === 'continued').t, 70.281);
+    f.lyrics.refreshLyricHighlightAndCenter(true, 70.649);
+    assert.ok(first.classList.contains('active'));
+    time = Number(delayed.dataset.time);
+    f.lyrics.refreshLyricHighlightAndCenter(true);
+    assert.ok(delayed.classList.contains('active'));
+    assert.equal(delayed.querySelector('.lyric-translation').textContent, 'translation');
+    f.lyrics.setLyricDisplayMode('roma');
+    assert.equal(delayed.querySelector('.lyric-translation').textContent, 'reading');
+    assert.equal(f.lyrics.getNextLyricTime(), 75.81);
 });
 
 test('missing extra text falls back to original without overwriting the preferred mode', t => {
@@ -299,6 +390,28 @@ for (const marker of ['纯音乐，请欣赏', '  纯音乐, 请欣赏。  ', '[
         assert.match(f.box.innerHTML, /class="lyric-message"/);
     });
 }
+
+test('timed and plain credits stay visible on a static instrumental message', t => {
+    const f = fixture(t, 'both');
+    for (const prefix of ['', '[00:00.00]']) {
+        f.lyrics.parseAndRenderLyrics(prefix + '作曲：A & B\n[00:00.50]编曲: C\n[00:05.00]纯音乐，请欣赏', 'test');
+        assert.match(f.box.innerHTML, /lyric-message-title/);
+        assert.match(f.box.innerHTML, /作曲：A &amp; B\n编曲: C/);
+        assert.equal(f.lyrics.getNextLyricTime(), null);
+        assert.ok(f.inputs.every(input => input.disabled));
+    }
+});
+
+test('credit detection preserves vocals, off-time subtitles and credits without a marker', t => {
+    const f = fixture(t);
+    const text = '[00:01.00]作曲: A\n[00:05.00]纯音乐，请欣赏';
+    for (const args of [[text + '\n[00:06.00]正文'], [text, '[00:06.00]translation'], [text, '', '[00:06.00]reading'],
+        [text, '', '', [{ t: 3, words: [{ txt: 'voice', start: 3000, dur: 700 }] }]], ['[00:01.00]作曲: A']]) {
+        f.lyrics.parseAndRenderLyrics(args[0], 'test', ...args.slice(1));
+        assert.doesNotMatch(f.box.innerHTML, /lyric-message-title/);
+        assert.ok(f.box.children.length);
+    }
+});
 
 test('a genuine single untimed line and marker text embedded in real lyrics are preserved', t => {
     const f = fixture(t);

@@ -1,7 +1,7 @@
 import { readPreference, savePreference } from '../storage/preferences.js';
 import { escapeHtml } from '../shared/text.js';
-import { extractLyricsText, parseLyricsToArray, selectNeteaseLyricTracks } from './parser.js';
-import { buildLyricTimeline } from './timeline.js';
+import { extractLyricsText, instrumentalCredits, parseLyricsToArray, selectNeteaseLyricTracks } from './parser.js';
+import { buildLyricTimeline, playbackCues } from './timeline.js';
 import { lyricLanguages } from './language.js';
 import { chooseNeteaseSongMatch, extractNeteaseMatchSongs, getNeteaseSongArtists } from './matching.js';
 import { createLyricViewport } from './viewport.js';
@@ -9,12 +9,6 @@ import { LYRIC_SCROLL_LEAD_MS } from './motion.js';
 import { createLyricRequests, isLyricResponse } from './requests.js';
 import { createWordLyricMotion } from './word-motion.js';
 import { createLyricSync } from './sync.js';
-
-function isInstrumentalLyrics(original, translated, roman) {
-    const text = original.map(line => line.txt.trim()).filter(Boolean);
-    return text.length === 1 && text[0].replace(/[\s，,。.!！]/gu, '') === '纯音乐请欣赏'
-        && !translated.some(line => line.txt.trim()) && !roman.some(line => line.txt.trim());
-}
 
 export function createLyrics({
     syncSource,
@@ -67,6 +61,7 @@ export function createLyrics({
         romanLyricsArr = [];
         lyricMetadataArr = [];
         lyricRows = [];
+        syncRows = null;
         languages = null;
         instrumentalLyrics = false;
         lyricSource = '';
@@ -106,6 +101,7 @@ export function createLyrics({
     let lyricMetadataArr = [];
 
     let lyricRows = [];
+    let syncRows = null;
     let languages = null;
 
     let instrumentalLyrics = false;
@@ -216,8 +212,8 @@ export function createLyrics({
         const displayMode = effectiveLyricMode();
         const hasSynced = !instrumentalLyrics && lyricRows.length > 0;
         isSyncedLyrics = hasSynced;
-        // 构建主 lyrics 数组（用于高亮与滚动）
-        lyrics = [];
+        // Display-only rows stay in the DOM for browsing, but never take over a word run.
+        lyrics = hasSynced ? playbackCues(lyricRows) : [];
         activeLyricIndex = -1;
         scrollAheadIndex = -1;
         lyricCursorTime = -Infinity;
@@ -231,9 +227,11 @@ export function createLyrics({
             renderLyricMessage('纯音乐，请欣赏', lyricMetadataArr.map(line => line.txt).join('\n'));
         } else if(hasSynced) {
             const frag = document.createDocumentFragment();
-            lyricRows.forEach(row => {
-                const t = row.t;
-                lyrics.push({ t, txt: row.txt });
+            let cueIndex = 0;
+            lyricRows.forEach((row, index) => {
+                // Use the handoff time for seeking and browsing. Passive rows keep their source time.
+                const cue = lyrics[cueIndex]?.index === index ? lyrics[cueIndex++] : null;
+                const t = cue?.t ?? row.t;
 
                 const container = document.createElement('div');
                 container.className = 'lyric-line';
@@ -249,11 +247,16 @@ export function createLyrics({
                 const odiv = document.createElement('div');
                 odiv.className = 'lyric-original';
                 odiv.lang = languages.original;
-                if (row.words?.length) {
+                if (row.words?.length && !cue?.lineOnly) {
                     container.classList.add('lyric-word');
                     odiv.classList.add('yrc-line');
                     row.runs.forEach(run => {
-                        if (run.text) odiv.appendChild(document.createTextNode(run.text));
+                        if (run.aside) {
+                            const phrase = document.createElement('span');
+                            phrase.className = 'lyric-phrase';
+                            phrase.textContent = run.text;
+                            odiv.appendChild(phrase);
+                        } else if (run.text) odiv.appendChild(document.createTextNode(run.text));
                         for (const word of run.words || []) {
                             const sp = document.createElement('span');
                             sp.className = 'yrc-char';
@@ -557,11 +560,16 @@ export function createLyrics({
         const translated = extractLyricsText(transText);
         const roman = extractLyricsText(romaText);
         const metadata = [];
-        const { original: originalArr, translated: translatedArr, roman: romanArr, rows, annotations } = buildLyricTimeline(
-            parseLyricsToArray(original, metadata), parseLyricsToArray(translated, metadata),
-            parseLyricsToArray(roman, metadata), wordLyrics);
+        const plain = parseLyricsToArray(original, metadata);
+        const translation = parseLyricsToArray(translated, metadata), pronunciation = parseLyricsToArray(roman, metadata);
+        const { original: originalArr, translated: translatedArr, roman: romanArr, rows, syncRows, annotations } =
+            buildLyricTimeline(plain, translation, pronunciation, wordLyrics);
+        const credits = wordLyrics?.length
+            ? (originalArr.length === 1 ? instrumentalCredits(originalArr, translatedArr, romanArr) : null)
+            : instrumentalCredits(plain, translation, pronunciation);
         if (!allowEmpty && !originalArr.length && !translatedArr.length && !romanArr.length && !metadata.length) return null;
-        return { original, translated, roman, originalArr, translatedArr, romanArr, metadata: [...metadata, ...annotations], rows };
+        return { original, translated, roman, originalArr, translatedArr, romanArr,
+            metadata: [...metadata, ...annotations, ...(credits || [])], rows, syncRows, instrumental: credits !== null };
     }
 
     function commitPreparedLyrics(payload, source) {
@@ -574,9 +582,10 @@ export function createLyrics({
         translatedLyricsArr = payload.translatedArr;
         romanLyricsArr = payload.romanArr;
         lyricMetadataArr = payload.metadata;
-        instrumentalLyrics = isInstrumentalLyrics(originalLyricsArr, translatedLyricsArr, romanLyricsArr);
+        instrumentalLyrics = payload.instrumental;
+        syncRows = instrumentalLyrics ? null : payload.syncRows;
         const file = localLyricSession?.track?.file;
-        sync.load(instrumentalLyrics ? null : lyricRows, recording || [file?.name, file?.size, file?.lastModified], recordingSource);
+        sync.load(syncRows, recording || [file?.name, file?.size, file?.lastModified], recordingSource);
 
         updateLyricToggleUI();
 
@@ -641,14 +650,15 @@ export function createLyrics({
         if (force || !playbackService.playbackState?.isPlaying) scrollAheadIndex = -1;
         const previous = activeLyricIndex;
         const idx = findActiveLyricIndex(now, force);
-        const activeLine = domService.el.lyricBox.children[idx];
+        const displayIndex = lyrics[idx].index;
+        const activeLine = domService.el.lyricBox.children[displayIndex];
         if(!activeLine) return;
 
         const next = getNextLyricTime(), updateAt = getNextLyricUpdateTime();
         // Anticipate only scrolling; highlighting and YRC still use the real playback time.
         if (!force && next !== null && updateAt < next && now >= updateAt && now < next) {
             scrollAheadIndex = idx + 1;
-            if (continuous) lyricViewport?.anticipate(idx + 1);
+            if (continuous) lyricViewport?.anticipate(lyrics[idx + 1].index);
         }
 
         // 避免每帧重复读取 DOM 宽高属性和清空类名（导致 Layout Thrashing/重排风暴）
@@ -666,7 +676,7 @@ export function createLyrics({
         _lastActiveLyric = activeLine;
 
         wordMotion?.activate(activeLine, force, continuous && idx === previous + 1, now);
-        lyricViewport?.setActive(idx, force);
+        lyricViewport?.setActive(displayIndex, force);
     }
 
     let initialized = false;
@@ -698,7 +708,7 @@ export function createLyrics({
             if (!recording || recording[0] !== songId) return;
             recording = [songId, identity, Math.round(playbackService.playbackState.duration * 10)];
             recordingSource = source;
-            sync.load(instrumentalLyrics ? null : lyricRows, recording, recordingSource);
+            sync.load(syncRows, recording, recordingSource);
         },
         prefetchLyricById: lyricRequests.prefetch,
         takePrefetchedLyric: lyricRequests.take,

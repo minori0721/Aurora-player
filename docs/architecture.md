@@ -23,7 +23,7 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `src/playlist/fade.js` | 列表文字溢出判断、近屏渐隐准备、测量缓存与面板生命周期 |
 | `src/playlist/file-picker.js` | Android 标准文件选择、取消保护和兼容入口分流 |
 | `src/lyrics/` | LRC/YRC/JSON 解析、来源优先级、在线匹配和歌词显示 |
-| `src/lyrics/timeline.js` | 普通与逐字歌词对齐、片段组合及翻译/罗马音附着 |
+| `src/lyrics/timeline.js` | 普通与逐字歌词对齐、片段组合、翻译与罗马音附着，区分显示行、播放高亮索引和纠偏输入 |
 | `src/lyrics/language.js`、`weight.js` | 判断原词与翻译语言，检测本机字体的字重表现，保护长句换行 |
 | `src/lyrics/viewport.js`、`wrapping.js` | 应用本曲字体，测量分组折行，维护歌词跟随位置和手动浏览状态 |
 | `src/lyrics/motion.js`、`word-motion.js` | 同步换句滚动与缩放，按音频时钟更新逐字高亮 |
@@ -61,6 +61,7 @@ Aurora 采用原生 JavaScript 模块开发，由 esbuild 合并代码，再将�
 | `server/` | Cloudflare 同站下载入口、音频流转发与目标地址校验 |
 | `scripts/`、`tests/` | 构建、配置注入、检查、开发服务、发布及测试 |
 | `scripts/loop-benchmark/` | [智能循环基准](loop-benchmark.md)的输入生成、判分、逐例对比和参考结果 |
+| `scripts/lyrics-benchmark.mjs` | 离线构造普通与逐字歌词对齐用例，检查句尾补全、误合并和原始字时间 |
 
 ## 状态与依赖
 
